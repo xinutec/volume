@@ -1,0 +1,86 @@
+{
+  "ceilings": {
+    "acts": 1,
+    "bootstrap": 0,
+    "by_design": 0,
+    "observer_checks": 0,
+    "observes": 0
+  },
+  "subjects": [
+    {
+      "class": "Acts",
+      "path": "deploy.sh",
+      "why": "builds the APK and installs it on a phone over adb: the phone-shells plan's target (automation-model item 14)"
+    },
+    {
+      "class": "OutOfScope",
+      "path": "gate.sh",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "probe.sh",
+      "why": "an instrument: drives the RFCOMM probe app over adb"
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/adb-port.sh",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/btsnoop.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/cold-read.sh",
+      "why": "an instrument: one BMAP read over adb"
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/drive_bose.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/drive_jbl.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/drive_sony.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/insert_kotlin.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/setup-hooks.sh",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/shot.sh",
+      "why": "an instrument: a screenshot over adb"
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/smali_enum.py",
+      "why": ""
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/vendor_drive.py",
+      "why": "an instrument: drives a vendor app for a protocol capture"
+    },
+    {
+      "class": "OutOfScope",
+      "path": "scripts/watch-list.sh",
+      "why": "an instrument: watches the app's list over adb"
+    }
+  ]
+}
