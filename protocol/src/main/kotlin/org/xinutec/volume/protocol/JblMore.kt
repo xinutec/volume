@@ -1,19 +1,15 @@
 package org.xinutec.volume.protocol
 
 /**
- * JBL Auto Play & Pause — set `aa 35`, reported as status field `38`.
+ * JBL Auto Play & Pause: set with `aa 35`, reported as status field `38`.
  *
  * ```
- * → aa 35 01 <on>      ← aa 00 02 35 <on>      the ack, not the answer
- * → aa 21 01 38        ← aa 22 02 38 <on>
+ * -> aa 35 01 <on>      <- aa 00 02 35 <on>      an ack, not the state
+ * -> aa 21 01 38        <- aa 22 02 38 <on>
  * ```
  *
- * ⚠ **Setter and status field do NOT mirror here**, and this row is why that is written
- * down as a habit rather than a rule. `31`, `32` and `33` all set on the field they
- * report; this one sets on `35` and reports on `38`. The claim "38 is Auto Play & Pause"
- * was published on one agreeing byte, retracted on the mirror argument, and re-argued
- * from the SDK — none of which is a measurement. **Driven both ways**:
- * off and back on, each confirmed by reading `38`, which is what settles it.
+ * Setter and status field differ here (`31`-`33` set on the field they report). Tested
+ * off and on, each confirmed by reading `38`.
  */
 object JblAutoPlay {
     const val FIELD: Byte = 0x38
@@ -31,12 +27,8 @@ object JblAutoPlay {
 }
 
 /**
- * Left / right sound balance: a switch, and where the balance sits.
- *
- * ⚠ **[level] is carried, not offered.** `64` = 100 is what this unit reports and what
- * the app draws as "0" on an L—R slider, so 100 is its centre. The range is NOT
- * established — nothing here has moved it — so a write sends back whatever was read and
- * the UI offers only the switch. The same discipline as [TimedOff.minutes].
+ * Left/right balance: a switch and a level. [level] is carried, not offered: this
+ * unit reports `64` (100), drawn as the slider's centre, and the range is unknown.
  */
 data class Balance(
     val on: Boolean,
@@ -48,20 +40,16 @@ data class Balance(
 }
 
 /**
- * JBL left/right balance — `aa a8`, driven.
+ * JBL left/right balance: `aa a8`.
  *
  * ```
- * → aa a8 01 01                    ← aa a8 05 02 01 <on> 02 <level>
- * → aa a8 05 00 01 <on> 02 <level> ← aa a8 05 02 01 <on> 02 <level>
+ * -> aa a8 01 01                    <- aa a8 05 02 01 <on> 02 <level>
+ * -> aa a8 05 00 01 <on> 02 <level> <- aa a8 05 02 01 <on> 02 <level>
  * ```
  *
- * ⚠ **The payload is key/value pairs, not positional** — `01` is the switch's key and
- * `02` the level's, so the byte after the operator is a KEY and reading it as the value
- * says "on" for a feature that is off. `LeftRightSoundBalanceCmd` agrees: it takes the
- * switch from index 5 and the level from index 7, never from index 4.
- *
- * ✅ Switched on at centre and off again, each read back — inaudible at level 100, which
- * is why that was the safe way to prove the writer.
+ * Key/value pairs: `01` the switch's key, `02` the level's (as
+ * `LeftRightSoundBalanceCmd` reads indexes 5 and 7). Tested on at centre and off,
+ * which is inaudible.
  */
 object JblBalance {
     const val CMD: Byte = 0xa8.toByte()
@@ -84,23 +72,15 @@ object JblBalance {
 }
 
 /**
- * Personal Sound Amplification — **read, never written, and for the hearing reason.**
+ * Personal Sound Amplification: read, never written, because it amplifies the
+ * surroundings into the ears. Needs the user's explicit request for a writer.
  *
  * ```
- * → aa a0 01 01     ← aa a0 07 02 01 <on> 02 <level> 03 <index>
+ * -> aa a0 01 01     <- aa a0 07 02 01 <on> 02 <level> 03 <index>
  * ```
  *
- * ⚠ **PSAP amplifies the world into your ears.** It is not the Max Volume Limiter, but
- * it is the other control on this device whose whole job is to make things louder, so it
- * gets the same treatment: shown, never set. No writer exists here and none should
- * without the user asking for one.
- *
- * ✅ **This row's published contradiction is resolved, and it was a misreading, not a
- * device fault.** The note said `PSAPCmd` takes `setOn` from index 4 — `01` in the
- * captured reply — while the app's own row said *Disabled*. `PSAPCmd` has TWO branches:
- * the other one reads `setOn` from index **5**, level from 7 and index from 9, and that
- * is the one this frame's shape selects. Index 4 is the KEY `01`, and index 5 is `00`.
- * The device and the app agreed all along.
+ * Key/value pairs: `setOn` is index 5 (index 4 is the key `01`), level 7, index 9,
+ * per `PSAPCmd`'s branch for this shape.
  */
 object JblPsap {
     const val CMD: Byte = 0xa0.toByte()
@@ -117,20 +97,14 @@ object JblPsap {
 }
 
 /**
- * Switch the JBL off — `aa 97 00`, and that is the whole command.
+ * Switches the JBL off: `aa 97 00`.
  *
  * ```
- * → aa 97 00     ← aa 00 02 97 00     an ack, sent before the link drops
+ * -> aa 97 00     <- aa 00 02 97 00     an ack, before the link drops
  * ```
  *
- * ⚠ **The way back is physical.** The vendor app's own dialog says "To power on again,
- * press a power button on a headphone", so this is the last thing any run can do and it
- * costs someone getting up. Driven once, by agreement.
- *
- * ⚠ **`aa 95` is two bytes away and is FACTORY RESET.** A slip in this constant would
- * wipe the gestures, the equaliser and the Personi-Fi profile, and the profile has no
- * getter to restore it from. [Hazards] refuses `aa 95` at the wire for exactly this,
- * which is what makes a `97` sitting next to it acceptable to write down at all.
+ * Only the headphones' power button turns them back on. `aa 95`, two values away, is
+ * factory reset; [Hazards] refuses it.
  */
 object JblPowerOff {
     const val CMD: Byte = 0x97.toByte()
@@ -139,12 +113,9 @@ object JblPowerOff {
 }
 
 /**
- * Which way the JBL's noise cancelling decides how hard to work.
- *
- * ⚠ **Not a switch, and the SDK says so in its own constants** — `MANUAL_ADAPTIVE_ANC = 0`
- * and `TRUE_ADAPTIVE_ANC = 1` are declared fields on `AdvanceAncSettings`. Reading the byte
- * as a boolean would render "manual" as *off*, which is the one thing it is not: manual
- * means the level in [AdvancedAnc.manualLevel] is used instead of being chosen for you.
+ * How the JBL's ANC picks its strength. `AdvanceAncSettings` declares
+ * `MANUAL_ADAPTIVE_ANC = 0` and `TRUE_ADAPTIVE_ANC = 1`: manual means
+ * [AdvancedAnc.manualLevel] is used, not that ANC is off.
  */
 enum class AncTuning(
     val wire: Int,
@@ -159,16 +130,9 @@ enum class AncTuning(
 }
 
 /**
- * The vendor app's "Customize ANC" screen, as key/value pairs off the wire.
- *
- * ⚠ **Every field is nullable because a frame carries only the keys the device chose to
- * send.** This unit sends four of the six; a decoder with non-null defaults would report
- * `autoCompensation = 0` for a key that was never mentioned, which is a claim the frame
- * does not make.
- *
- * **The LEVELS are numbers, not scales.** Nothing here establishes what `7` is out of —
- * the SDK declares constants for [tuning] alone, and the app's slider bounds were not
- * found. So they are carried and shown as read, the same discipline as [Balance.level].
+ * The vendor app's "Customize ANC" screen, as key/value pairs. Every field is nullable:
+ * a frame carries only the keys the device sends (four of six on this unit). Levels are
+ * raw numbers; their range is unknown.
  */
 data class AdvancedAnc(
     val tuning: AncTuning? = null,
@@ -180,32 +144,22 @@ data class AdvancedAnc(
 )
 
 /**
- * JBL Customize ANC — `aa 91` sub-command `21` asks, `22` answers, `20` sets.
+ * JBL Customize ANC: `aa 91` sub-command `21` asks, `22` answers, `20` sets.
  *
  * ```
- * → aa 91 01 21   ← aa 91 09 22 01 01 04 07 05 01 a1 07
+ * -> aa 91 01 21   <- aa 91 09 22 01 01 04 07 05 01 a1 07
  * ```
  *
- * ⚠ **A THIRD grammar on `aa 91`.** The mode commands are `aa 91 07 10/12` with fixed
- * slots `01 <anc> 02 <ambient> 03 <talkthru>`; this one is a variable-length pair list
- * whose keys are sparse and non-consecutive. Same command byte, different shape, selected
- * by the sub-command — so the mode readers in [Drivers] cannot be pointed at it.
+ * A third shape on `aa 91`: a variable-length key/value list, not the mode commands'
+ * fixed slots. The pair count is `(len - 1) / 2` (`AdvancedAncCmd.parse`); keys are
+ * sparse, including `a1` (the ambient level), which comes last.
  *
- * **The pair count comes from the LENGTH byte, `(len - 1) / 2`**, which is
- * `AdvancedAncCmd.parse`'s own arithmetic rather than a guess from one frame: key at
- * `i * 2 + 4`, value at `i * 2 + 5`. `09` gives four pairs, and four is what arrived.
- *
- * **`a1` is a key, not a command byte or a level.** It is the one key outside `01`–`08`,
- * it appears last, and a reader walking fixed offsets or assuming a contiguous key space
- * drops it — losing the ambient level while looking entirely healthy.
- *
- * **No writer.** Sub-command `20` is named and has never been sent; the levels' meaning
- * is unestablished, so a setter here would be writing numbers nobody can check.
+ * No writer: `20` has never been sent and the levels' meaning is unknown.
  */
 object JblAdvancedAnc {
     const val CMD: Byte = 0x91.toByte()
 
-    /** `21` asks. ⚠ `20` SETS and is deliberately not offered — see above. */
+    /** `21` asks. `20` sets and is not offered. */
     const val GET_SUB: Byte = 0x21
     private const val STATUS_SUB: Byte = 0x22
 
@@ -226,8 +180,7 @@ object JblAdvancedAnc {
         var out = AdvancedAnc()
         for (i in 0 until pairs) {
             val at = i * 2 + 4
-            // ⚠ The length byte is the vendor's, not this buffer's: a frame that claims
-            // more pairs than it carries must stop, not read past the end.
+            // The length byte may claim more pairs than the buffer holds; stop at the end.
             if (at + 1 >= reply.size) return null
             val v = reply[at + 1].toInt() and 0xff
             out =
@@ -244,8 +197,7 @@ object JblAdvancedAnc {
 
                     AMBIENT_LEVEL -> out.copy(ambientLevel = v)
 
-                    // ⚠ An unknown key is skipped, not fatal: the six named here are what
-                    // one firmware's parser knows, and a seventh must not blank the row.
+                    // Unknown keys are skipped, so a new one does not blank the row.
                     else -> out
                 }
         }
@@ -254,28 +206,19 @@ object JblAdvancedAnc {
 }
 
 /**
- * JBL Voice Prompts — the SWITCH only. `aa 93` sub-command `04` asks, `05` answers.
+ * JBL Voice Prompts, the switch only: `aa 93` sub-command `04` asks, `05` answers.
  *
  * ```
- * → aa 93 01 04   ← aa 93 02 05 <on>
+ * -> aa 93 01 04   <- aa 93 02 05 <on>
  * ```
  *
- * ✅ **Attributed by ablation.** Toggling the vendor app's own switch
- * moved this byte `01` → `00` and back, while `aa 93 01 01` — the frame this row was
- * filed under for a week — stayed `aa 93 05 02 01 00 00 08` throughout. Two sub-commands
- * on one command byte, and the one that looked like the answer was the one that never
- * moved.
+ * Identified by toggling the vendor app's switch (`aa 93 01 01` does not change).
+ * No setter: neighbouring `aa 93` sub-commands reach the prompt language, which
+ * `BesOTATask` pushes as an `OTA_LANGUAGE_TYPE` file over DFU, so guessing there could
+ * start a file transfer.
  *
- * ⚠ **NO SETTER, and not from caution alone.** The mirror rule that guessed every other
- * writer here is already broken on this device — Auto Play & Pause sets on `35` and
- * reports on `38` — and `aa 93`'s neighbouring sub-commands reach the LANGUAGE, which
- * `BesOTATask` pushes as an `OTA_LANGUAGE_TYPE` file over the DFU path. Guessing
- * sub-commands in that space is the sweep this repo forbids, on the one command family
- * where a wrong guess starts a file transfer.
- *
- * **The length byte bounds the read, and this frame proved why**: the restore's reply
- * arrived as `aa 93 02 05 01 aa 25 0d …` — an unsolicited battery notification glued on.
- * A reader that scanned to the end of the buffer would take `aa` as the payload.
+ * The length byte bounds the read: a reply can have a battery frame glued on
+ * (`aa 93 02 05 01 aa 25 0d ...`).
  */
 object JblVoicePrompts {
     const val CMD: Byte = 0x93.toByte()

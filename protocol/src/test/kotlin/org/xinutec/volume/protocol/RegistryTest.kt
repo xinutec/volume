@@ -8,7 +8,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The fixtures are the real SDP records, read off the Pixel 9. */
+/** The fixtures are the real SDP records from the Pixel 9. */
 class RegistryTest {
     private val std =
         setOf(
@@ -45,7 +45,7 @@ class RegistryTest {
         )
     }
 
-    /** The JBL is the only one routed over GATT, and carries no address. */
+    /** The JBL is the only one routed over GATT, with no address. */
     @Test
     fun `the jbl routes to gatt and everyone else to rfcomm`() {
         val j = Registry.fromAdvertisement("JBL TOUR ONE M2", jbl)!!
@@ -62,10 +62,8 @@ class RegistryTest {
     }
 
     /**
-     * ⚠ **A speaker must not inherit a headphone's driver.** The Revolve is BMAP on the
-     * QC35's own channel, so the only thing separating them is the model in the name —
-     * and `identifyBose` cannot help, because it tells the two headphones apart by asking
-     * `01 06`, which a Revolve answers "unsupported" exactly as a QC45 does.
+     * A speaker does not get a headphone's driver: the Revolve is BMAP on the QC35's
+     * channel, and `identifyBose` cannot tell it from a QC45, so the name decides.
      */
     @Test
     fun `the revolve is a speaker with its own driver and no anc`() {
@@ -77,16 +75,8 @@ class RegistryTest {
     }
 
     /**
-     * An unrecognised JBL is not driven as a Tour One M2.
-     *
-     * **This is the JLab bug above, nine days later and one vendor over.** The JBL
-     * branch stayed vendor-only when that one was fixed, so a LIVE PRO 2
-     * TWS was named "JBL Tour One M2" on the screen and the app went looking for the
-     * wrong model over LE. The name is the only thing separating them: both answer to
-     * the same Fast Pair UUID and neither publishes a model anywhere else.
-     *
-     * ⛔ BES is where `aa 95` factory reset lives, so driving a second JBL model with
-     * these frames is an unknown write rather than a wrong read.
+     * An unrecognised JBL is not driven as a Tour One M2: both use the same Fast Pair UUID,
+     * only the name differs, and BES has factory reset at `aa 95`.
      */
     @Test
     fun `an unrecognised jbl model gets no driver rather than this one's`() {
@@ -98,12 +88,8 @@ class RegistryTest {
     }
 
     /**
-     * The LIVE PRO 2 gets its own driver, and **not** the M2's.
-     *
-     * ⚠ **The two share a vendor, a GATT service and a name command, and disagree
-     * about ANC.** Driving this pair with [Drivers.JblBes] would read a confirmed
-     * TalkThru as ANC and offer an ANC chip that cannot select ANC — so "which driver"
-     * is the whole of the fix, and asserting the vendor is not enough.
+     * The LIVE PRO 2 gets its own driver: same vendor, GATT service and name command as the
+     * M2, different ANC.
      */
     @Test
     fun `the live pro 2 is driven as itself`() {
@@ -118,16 +104,9 @@ class RegistryTest {
     }
 
     /**
-     * **The same rule as the Bose test below, for the vendor where breaking it is
-     * worst.** Every JLab used to resolve to the JBuds Sport ANC 4 and its driver; the
-     * phone has seen three `JLab JBuds Air Sport` — not bonded, so nothing
-     * was ever mis-driven, but the branch would have done it the day one was paired.
-     *
-     * ⛔ The JLab id space is a Realtek SDK's and holds a factory reset, so replaying
-     * these frames at an unverified model is an unknown WRITE, not a wrong read.
-     *
-     * An unrecognised JLab is not driven at all: there is no JLab counterpart to
-     * [Registry.identifyBose] to fall back on, and undriven is the failure worth having.
+     * Only the JBuds Sport ANC 4 gets the JLab driver; other JLab models are not driven
+     * (the protocol's id space includes a factory reset, and there is no JLab equivalent of
+     * [Registry.identifyBose]).
      */
     @Test
     fun `an unrecognised jlab model gets no driver rather than this one's`() {
@@ -140,10 +119,8 @@ class RegistryTest {
     }
 
     /**
-     * The QC45 and QC35 share a vendor, a channel and a protocol, and still need
-     * different tables: `01 06` is ANC on one and unsupported on the other. A
-     * registry keyed on vendor alone would drive one of them with the other's
-     * commands.
+     * The QC45 and QC35 share vendor, channel and protocol but need different tables:
+     * `01 06` is ANC on one and unsupported on the other.
      */
     @Test
     fun `the two bose models do not share a driver`() {
@@ -152,50 +129,42 @@ class RegistryTest {
         assertTrue(a !== b)
     }
 
-    /** The session opener every Bose read now goes behind — `Registry.wakeBose`. */
+    /** The session opener every Bose read goes behind (`Registry.wakeBose`). */
     private val wake = "00 01 01 00" to "00 01 03 05 31 2e 30 2e 34"
 
     /**
-     * The real device on this desk: a QC35 renamed by its owner, whose record holds
-     * nothing but standard and shared UUIDs. Guessing would be wrong for anyone who
-     * renamed a QC45 instead, so the answer is "ask it", not "assume".
+     * A QC35 renamed by its owner, whose record has only standard and shared UUIDs: the
+     * answer is to ask it.
      */
     @Test
     fun `a renamed bose is not guessed at from its advertisement`() {
         assertNull(Registry.fromAdvertisement("LE-the user Headphon", qc35))
     }
 
-    /**
-     * ⚠ **The block-`00` read in front is not decoration** — without it a QC35 answers
-     * `01 06` with nothing and is reported unidentified. See `Registry.wakeBose`.
-     */
+    /** The block-`00` read first: without it a QC35 can answer `01 06` with nothing. */
     @Test
     fun `a renamed bose is identified by a read`() {
-        // The QC35 answers 01 06 with a Status frame carrying its ANC value.
+        // The QC35 answers 01 06 with a Status carrying its ANC value.
         val q35 = Replay(wake, "01 06 01 00" to "01 06 03 02 00 0b")
         assertSame(Drivers.BoseQc35, (Registry.identifyBose(q35) as BoseIdentity.Known).driver)
         q35.assertDrained()
 
-        // The QC45 refuses it: operator 04, "function not supported".
+        // The QC45 refuses it: operator 04, function not supported.
         val q45 = Replay(wake, "01 06 01 00" to "01 06 04 01 04")
         assertSame(Drivers.BoseQc45, (Registry.identifyBose(q45) as BoseIdentity.Known).driver)
         q45.assertDrained()
     }
 
-    /** ⚠ Reads only, never a write — this runs against headphones someone is wearing. */
+    /** Reads only: this runs against worn headphones. */
     @Test
     fun `identification uses Gets and touches nothing`() {
         val t = Replay(wake, "01 06 01 00" to "01 06 03 02 00 0b")
         Registry.identifyBose(t)
-        // Operator 01 is Get; anything else could change a setting.
+        // Operator 01 is Get.
         assertEquals(listOf("00 01 01 00", "01 06 01 00"), t.sent)
     }
 
-    /**
-     * **This test used to assert both of these were the same outcome**, and the
-     * screen printed "it answered 01 06 in neither shape" for both. One of them
-     * answered nothing. See [BoseIdentity].
-     */
+    /** Silence and an unexpected answer are different outcomes ([BoseIdentity]). */
     @Test
     fun `silence is not an answer of the wrong shape`() {
         val quiet = Registry.identifyBose(Replay(wake, "01 06 01 00" to ""))
@@ -205,7 +174,7 @@ class RegistryTest {
         assertTrue(odd is BoseIdentity.Unexpected)
     }
 
-    /** A reply too short to carry an operator byte is silence, not a shape. */
+    /** A reply too short to carry an operator byte is silence. */
     @Test
     fun `a reply with no operator byte is silence`() {
         val stub = Registry.identifyBose(Replay(wake, "01 06 01 00" to "01 06"))
@@ -230,7 +199,7 @@ class RegistryTest {
         val headphones = 0x0418
         val loudspeaker = 0x0414
         val laptop = 0x010c
-        // Known from its record, whatever its class says.
+        // Known from its record, whatever its class.
         assertTrue(Registry.drivable("Bose Revolve SoundLink", qc35, loudspeaker))
         // Unknown headphones on SPP: asked what they are.
         assertTrue(Registry.drivable("the user Headphones", qc35, headphones))

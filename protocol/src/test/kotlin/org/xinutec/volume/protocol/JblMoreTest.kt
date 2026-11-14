@@ -4,16 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Auto Play & Pause, balance and PSAP — all three driven or read. */
+/** Auto Play & Pause, balance and PSAP. */
 class JblMoreTest {
     // ---- auto play & pause -------------------------------------------------
 
     /**
-     * 23:38, driven off and back on, each confirmed by reading field `38`.
-     *
-     * ⚠ The setter is `35` and the status is `38`, which do NOT mirror — the habit that
-     * works on `31`/`32`/`33` fails here, and arguing from it is what retracted a
-     * correct finding once already.
+     * 23:38, written off and back on, each confirmed by reading field `38`. The setter is
+     * `35` and the status `38`; they do not mirror as `31`-`33` do.
      */
     @Test
     fun `auto play is set on 35 and read on 38`() {
@@ -24,7 +21,7 @@ class JblMoreTest {
         assertEquals(false, JblAutoPlay.state(bytes("aa22023800")))
     }
 
-    /** ⚠ The ack `aa 00 02 35 <on>` is not the answer, and must not decode as one. */
+    /** The ack `aa 00 02 35 <on>` is not the state. */
     @Test
     fun `the ack is not the state`() {
         assertNull(JblAutoPlay.state(bytes("aa00023501")))
@@ -34,7 +31,7 @@ class JblMoreTest {
 
     // ---- left / right balance ----------------------------------------------
 
-    /** 23:39 — switched on at centre and off again, both read back. */
+    /** 23:39: switched on at centre and off again, both read back. */
     @Test
     fun `balance is read and written as key-value pairs`() {
         assertEquals(Balance(on = false, level = 100), JblBalance.state(bytes("aaa8050201000264")))
@@ -43,18 +40,14 @@ class JblMoreTest {
         assertEquals("aaa80101", hex(JblBalance.get().bytes))
     }
 
-    /**
-     * ⚠ **Index 4 is a KEY, not the switch**, and reading it as the switch reports a
-     * feature that is off as on. That misreading is exactly what kept PSAP off the
-     * screen for a day — the same frame shape, the same mistake.
-     */
+    /** Index 4 is a key, not the switch; reading it as the switch reports off as on. */
     @Test
     fun `the key bytes are checked, so a positional read cannot pass`() {
         assertEquals(false, JblBalance.state(bytes("aaa8050201000264"))!!.on)
         // Keys in the wrong places: not this command's frame.
         assertNull(JblBalance.state(bytes("aaa8050203000264")))
         assertNull(JblBalance.state(bytes("aaa8050201000364")))
-        // A set is not a status, and another command is not this one.
+        // A set is not a status.
         assertNull(JblBalance.state(bytes("aaa8050001000264")))
         assertNull(JblBalance.state(bytes("aaa0050201000264")))
     }
@@ -62,12 +55,8 @@ class JblMoreTest {
     // ---- personal sound amplification --------------------------------------
 
     /**
-     * ✅ The frame that was called a contradiction, decoding to what the app said.
-     *
-     * ⚠ `PSAPCmd` has two branches; the one this shape selects reads the switch from
-     * index **5**, not index 4. Index 4 is the key `01`. Reading index 4 gives `01` and
-     * "on" for a row the vendor app draws as Disabled — which is the whole reason this
-     * was blocked, and it was our misreading rather than a device fault.
+     * The frame decodes to what the app shows (Disabled): `PSAPCmd`'s branch for this shape
+     * reads the switch from index 5; index 4 is the key `01`.
      */
     @Test
     fun `psap reads off, which is what the vendor app shows`() {
@@ -76,7 +65,7 @@ class JblMoreTest {
         assertEquals("aaa00101", hex(JblPsap.get().bytes))
     }
 
-    /** There is no writer, and that is the design — [JblPsap] says why. */
+    /** No writer, by design; see [JblPsap]. */
     @Test
     fun `another command is not read as psap`() {
         assertNull(JblPsap.state(bytes("aaa80702010002640300")))

@@ -10,10 +10,8 @@ class OneButtonTest {
     private val sony = "80:99:E7:F9:D0:61"
 
     /**
-     * ⚠ **The one that would be invisible.** With two pairs connected, acting on the
-     * first in the list changes the ANC of the headphones NOT in your ears, and the
-     * tile reports success either way — there is no feedback that says it went to the
-     * wrong device.
+     * With two pairs connected, the one playing audio is chosen: acting on the first in the
+     * list would change the pair not in your ears, and the tile would report success.
      */
     @Test
     fun `the pair the audio is going to wins`() {
@@ -38,7 +36,7 @@ class OneButtonTest {
         assertNull(OneButton.target(emptyList(), active = sony))
     }
 
-    /** An active device that is not drivable does not drag the answer with it. */
+    /** An active device that is not drivable does not decide the target. */
     @Test
     fun `an active device outside the list is ignored`() {
         assertEquals(bose, OneButton.target(listOf(bose), active = "AA:BB:CC:DD:EE:FF"))
@@ -53,10 +51,7 @@ class OneButtonTest {
         assertEquals(AncMode.OFF, OneButton.next(modes, AncMode.AMBIENT))
     }
 
-    /**
-     * ⚠ A tap must never resolve to the mode already held: a no-op write is
-     * indistinguishable from a broken one, which cost a wrong conclusion on the QC45.
-     */
+    /** A tap never resolves to the current mode: a no-op looks like a broken write. */
     @Test
     fun `the next mode is never the current one`() {
         for (modes in listOf(
@@ -72,20 +67,20 @@ class OneButtonTest {
         }
     }
 
-    /** ⚠ A device with one mode cannot cycle — it would return itself. */
+    /** A device with one mode cannot cycle. */
     @Test
     fun `a single-mode device is the one case that cannot change`() {
         assertEquals(AncMode.ANC, OneButton.next(listOf(AncMode.ANC), AncMode.ANC))
     }
 
-    /** The JLab reports no mode, ever. The cycle has no anchor; start it. */
+    /** No reported mode: the cycle starts at the first. */
     @Test
     fun `an unreadable device starts at the first mode`() {
         val modes = listOf(AncMode.ANC, AncMode.AMBIENT)
         assertEquals(AncMode.ANC, OneButton.next(modes, current = null))
     }
 
-    /** A mode the device does not offer is not an anchor either. */
+    /** A mode the device does not offer is no anchor either. */
     @Test
     fun `a current mode outside the list starts the cycle`() {
         assertEquals(

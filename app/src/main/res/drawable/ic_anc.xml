@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The tile icon: headphones.
-
-  ⚠ Must be a single-colour vector. Quick Settings tints tile icons to the system
-  theme and ignores any colour set here, so a multi-colour drawable renders as a
-  silhouette of its own outline — the shape has to read at 24dp on its own.
+  The tile icon: headphones. Single colour: Quick Settings tints tile icons and
+  ignores colours, so the shape alone must read at 24dp.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"

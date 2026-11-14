@@ -1,32 +1,26 @@
 package org.xinutec.volume.protocol
 
 /**
- * Whether a bonded device could be headphones, from its class of device.
- *
- * The list is built from what is actually paired to this phone, and the shape of
- * that data decides the design:
+ * Whether a bonded device could be headphones, from its class of device. The classes
+ * paired to this phone:
  *
  * | class      | device                                   |
  * |------------|------------------------------------------|
- * | `0x240418` | Bose QC45 — headphones                   |
- * | `0x240404` | JBL Tour One M2, JLab, Sony XM4 — headset|
- * | `0x240414` | ACTON II, Crowley, SoundLink — speakers  |
- * | `0x2A4104` | HORUS — computer                         |
+ * | `0x240418` | Bose QC45 (headphones)                   |
+ * | `0x240404` | JBL Tour One M2, JLab, Sony XM4 (headset)|
+ * | `0x240414` | ACTON II, Crowley, SoundLink (speakers)  |
+ * | `0x2A4104` | HORUS (computer)                         |
  * | `0x7C0104` | a laptop                                 |
- * | `0x001F00` | **the renamed QC35**, and a Fitbit       |
+ * | `0x001F00` | the renamed QC35, and a Fitbit           |
  *
- * ⚠ **So this DENIES, it does not allow.** The obvious version — accept the three
- * headphone classes — would hide the QC35, which reports `0x001F00`, uncategorised,
- * exactly like a fitness tracker. Losing a device we can demonstrably drive is far
- * worse than listing one we cannot, because the second is visible and the first is
- * not: it just quietly is not there. Anything uncategorised therefore falls through
- * to the caller's channel check.
+ * So this denies rather than allows: the QC35 reports `0x001F00` (uncategorised), like a
+ * fitness tracker. Uncategorised devices pass to the caller's channel check.
  */
 object Wearable {
-    /** Major class, the top of the 24-bit class of device. */
+    /** Major class, from the 24-bit class of device. */
     private fun major(deviceClass: Int) = deviceClass and 0x1F00
 
-    /** Minor + major, which is what `BluetoothClass.getDeviceClass()` returns. */
+    /** Minor + major, as `BluetoothClass.getDeviceClass()` returns it. */
     private fun minor(deviceClass: Int) = deviceClass and 0x1FFC
 
     private const val AUDIO_VIDEO = 0x0400
@@ -42,11 +36,8 @@ object Wearable {
     private const val IMAGING = 0x0600
 
     /**
-     * False only when the class positively says this is something else.
-     *
-     * A speaker is the case that matters. `Crowley` and the SoundLink both offer
-     * SPP and are always in the room, so without this they list as drivable
-     * headphones with a Connect button that can only fail slowly.
+     * False only when the class says it is something else. Mainly speakers: some offer SPP
+     * and would otherwise list as drivable headphones.
      */
     fun couldBeHeadphones(deviceClass: Int): Boolean {
         if (major(deviceClass) in setOf(COMPUTER, PHONE, NETWORKING, PERIPHERAL, IMAGING)) {
@@ -56,8 +47,8 @@ object Wearable {
             return minor(deviceClass) !in
                 setOf(LOUDSPEAKER, HIFI_AUDIO, VIDEO_DISPLAY, SET_TOP_BOX, CAR_AUDIO)
         }
-        // Uncategorised, wearable, health, anything unknown: not ruled out. The
-        // caller still has to find a control channel on it.
+        // Uncategorised, wearable, health, unknown: not ruled out; the caller still needs a
+        // control channel.
         return true
     }
 }

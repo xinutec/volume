@@ -10,17 +10,9 @@ import android.util.Log
 import android.widget.RemoteViews
 
 /**
- * The same one tap, on the home screen.
- *
- * Wanted alongside the tile because they are reached differently: the shade is two
- * gestures from anywhere, the widget is one from the home screen and can say what
- * mode the headphones are in without being opened.
- *
- * ⚠ **Shows only what it last learned, and says so by not claiming otherwise.** A
- * widget cannot poll — refreshing means opening a control channel to a headphone
- * nobody is looking at, which is exactly what `onStop`'s release exists to prevent.
- * So it renders the result of the last tap and otherwise names the device only. It
- * never displays a mode it has not read.
+ * The same one tap, on the home screen; it can also show the mode without being opened.
+ * It never polls (that would open a channel to a headphone nobody is looking at), so it
+ * shows the result of the last tap, and otherwise only the device name.
  */
 class AncWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -35,10 +27,8 @@ class AncWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action != ACTION_TAP) return
-        // ⚠ `goAsync` before leaving this thread. A broadcast receiver is dead the
-        // moment onReceive returns, and its process becomes a candidate for death
-        // with it — an RFCOMM exchange takes longer than that, so without this the
-        // write races the system reclaiming us.
+        // `goAsync` first: a receiver is finished when onReceive returns, and the exchange
+        // takes longer.
         val pending = goAsync()
         val app = context.applicationContext
         Tap.work.execute {
@@ -67,10 +57,7 @@ class AncWidget : AppWidgetProvider() {
             manager.updateAppWidget(ids, views)
         }
 
-        /**
-         * `FLAG_IMMUTABLE` is required from API 31 and is right anyway: nothing
-         * outside should be able to retarget this at another component.
-         */
+        /** `FLAG_IMMUTABLE`: required from API 31, and nothing outside should retarget it. */
         fun tapIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(
                 context,

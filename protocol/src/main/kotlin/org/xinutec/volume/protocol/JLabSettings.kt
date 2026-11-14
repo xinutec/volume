@@ -1,48 +1,33 @@
 package org.xinutec.volume.protocol
 
 /**
- * The JLab JBuds Sport ANC 4's own protocol, on plain RFCOMM SPP.
+ * The JLab JBuds Sport ANC 4's protocol, on plain RFCOMM SPP. Captured from
+ * `com.jlab.app`; see "The JLab's command map, decoded" in `docs/protocols.md`.
  *
- * Everything here was captured from `com.jlab.app` and is written up in
- * `docs/protocols.md`, "The JLab's command map, decoded". ⛔ **Never sweep this
- * protocol.** The app is a QCY rebrand of a Realtek SDK whose id space holds a factory
- * reset, and nothing measured says which id that is — so only ids the vendor app was
- * seen to send appear here, and nothing is extrapolated into the gaps.
+ * Never sweep this protocol: it is a QCY rebrand of a Realtek SDK whose id space
+ * includes a factory reset at an unknown id. Only ids the vendor app sends appear
+ * here.
  *
  * ```
- * request  c0 ff 00 <cmd> 00 00 01 00 <sum>          sum = Σ preceding, mod 256
- * reply    00 ff 01 <cmd> <b1> 00 <payload…> <tail>  no rule found for <tail>
- * write    c0 ff 00 <cmd+2> …                        each writer is its reader + 2
+ * request  c0 ff 00 <cmd> 00 00 01 00 <sum>          sum = preceding bytes, mod 256
+ * reply    00 ff 01 <cmd> <b1> 00 <payload...> <tail>  no rule found for <tail>
+ * write    c0 ff 00 <cmd+2> ...                      each writer is its reader + 2
  * ```
  *
- * **A REPLY CANNOT BE DELIMITED, so nothing here tries.** The byte after the command
- * is not a length — `31` carries the same nine-byte body under `b1 = 01` and under
- * `b1 = 03`, so one of the two would have to be wrong; `4d` declares `1b` (27) and
- * carries 36; `71` declares `1e` (30) and carries 40. Nor does the checksum close: seven
- * reply commands come out 2 less than the request rule's sum and five close at no offset
- * over any prefix. **Every decoder below reads a fixed offset from a payload that
- * arrives whole**, which each of these does — a weaker guarantee than a parse, stated
- * rather than dressed up.
- *
- * **The REQUEST rule is real and is needed**: the vendor app packs up to three
- * requests into one payload, and walking forward until Σ matches splits every such
- * packet in four captures with nothing left over.
+ * A reply cannot be delimited: `<b1>` is not a length (`4d` declares 27 and carries
+ * 36), and the reply checksum follows no rule found. Decoders read fixed offsets
+ * from a reply that arrives whole. The request checksum is real: the vendor app packs
+ * up to three requests into one write, and the sum splits them.
  */
 object JLabFrame {
     /**
-     * Append the trailing sum-mod-256.
-     *
-     * ⚠ The device accepted a frame with it omitted, so it does not appear to be
-     * verified — but a frame matching the vendor app's byte for byte is the one with
-     * evidence behind it.
+     * Appends the sum mod 256. The device accepted a frame without it, but the vendor
+     * app always sends it.
      */
     fun checksummed(body: ByteArray): OutFrame =
         OutFrame(body + body.fold(0) { acc, b -> acc + (b.toInt() and 0xff) }.toByte())
 
-    /**
-     * `c0 ff 00 <cmd> <count> 00 <values…> 01 00 <sum>`, the shape of every request the
-     * app sends, with the count counted.
-     */
+    /** `c0 ff 00 <cmd> <count> 00 <values...> 01 00 <sum>`, the app's request shape. */
     fun request(cmd: Byte, vararg values: Byte): OutFrame {
         require(values.size <= 0xff) { "a JLab count is one byte: ${values.size}" }
         return checksummed(
@@ -52,27 +37,17 @@ object JLabFrame {
         )
     }
 
-    /** The read every one of the app's getters uses: a request carrying no values. */
+    /** The app's getter shape: a request with no values. */
     fun read(cmd: Byte): OutFrame = request(cmd)
 
     /**
-     * The answer to [cmd] **wherever it sits in [r]**, or null if it is not there.
+     * The answer to [cmd] wherever it sits in [r], or null.
      *
-     * ⚠ **Two commands answer with their OWN id** — `76` and `7a` — where every other
-     * read answers `cmd + 1`. That is measured and is left as measured rather than
-     * tidied into the pattern, so callers name the reply id they expect.
-     *
-     * **It SCANS rather than checking offset 0, and that is not tidiness.** Measured
-     * against the real earbuds: the first read after an idle link took 420 ms
-     * against a reply window of about 400, so its answer landed in the *next* read's
-     * window and every read after it ran one behind — `44` returned nothing and `76` was
-     * handed `45`. On the card that read as "could not read it" plus a silently absent
-     * Spatial Audio row. This is the same "one behind" failure [Transport.receive]
-     * documents for the XM4, on a second device.
-     *
-     * Shape is not proof: a payload byte could in principle spell `00 ff 01 <cmd>`.
-     * Requiring the header AND the command id makes that unlikely rather than
-     * impossible, which is the same bargain `scripts/btsnoop.py` strikes.
+     * `76` and `7a` answer with their own id; every other read answers `cmd + 1`, so
+     * callers pass the reply id. Scans rather than checking offset 0: after an idle link
+     * a reply can miss its window (420 ms against ~400) and land in the next read's.
+     * Requiring the header and the command id makes a false match in payload bytes
+     * unlikely, not impossible.
      */
     fun replyTo(r: ByteArray, cmd: Byte, atLeast: Int): ByteArray? {
         for (i in 0..r.size - 4) {
@@ -90,37 +65,16 @@ object JLabFrame {
 }
 
 /**
- * How much charge each earbud reports — `30` asks, `31` answers.
+ * Each earbud's charge: `30` asks, `31` answers.
  *
  * ```
- * → c0 ff 00 30 00 00 01 00 f0
- * ← 00 ff 01 31 <b1> 00 <a> <b> 04 00 02 00 00 <sum>
+ * -> c0 ff 00 30 00 00 01 00 f0
+ * <- 00 ff 01 31 <b1> 00 <a> <b> 04 00 02 00 00 <sum>
  * ```
  *
- * ✅ **The two level bytes are measured, not inferred from an SDK.** Across one capture
- * they went `5a 5a` → `5a 50` → `50 50`, i.e. 90/90 → 90/80 → 80/80, which is a pair of
- * cells discharging at different rates and pins both the offsets and the plain-percent
- * scale.
- *
- * ✅ **WHICH BUD IS WHICH IS SETTLED — and by measurement.** It could not be
- * done when the decode was found, because both cells then read `50`. Once they had
- * drifted to 70/60 the vendor app was opened beside a read of this frame and its two
- * battery icons measured off the render: the `L` icon's green fill is **34 px** and the
- * `R` icon's is **30 px**, while this frame read byte 6 = 70 and byte 7 = 60. Same
- * direction, so byte 6 is [BudBattery.left]. ⚠ That fixes the ORDER only — the icon fill is not
- * linear in the percentage (34/30 px for 70/60) and nothing here calibrates it.
- *
- * This is the question [JblBattery]'s master/slave note still cannot answer, and the
- * difference is worth keeping in view: that device's two bytes have been equal in every
- * frame ever captured, so no render can separate them. These drifted apart on their own.
- *
- * **Byte 8 is not decoded and is not the case.** It read `04` in every frame, through
- * three different level pairs, so nothing here has varied it. `docs/protocols.md` records
- * a *different* channel — Fast Pair `03 03` — carrying three values including a case; do
- * not read that decode onto this frame.
- *
- * **Charging is unknown on this device**, so [Battery.charging] is null rather than
- * false: no captured frame changes with the buds on the cable.
+ * Plain percentages (seen 90/90 -> 90/80 -> 80/80). Byte 6 is left, byte 7 right:
+ * at 70/60 the vendor app's `L` icon was the fuller. Byte 8 (`04` always) is not
+ * decoded and is not the case. Charging is unknown, so [Battery.charging] is null.
  */
 object JLabBattery {
     const val ASK: Byte = 0x30
@@ -137,38 +91,24 @@ object JLabBattery {
     }
 }
 
-/**
- * Two cells, because this device genuinely has two.
- *
- * ⚠ **Not [Battery] with one number.** `docs/protocols.md` already warns that battery
- * frame *length* carries topology — an over-ear returns one value, these earbuds return
- * two that differ — so folding them into a single percentage discards half the reading.
- */
+/** Two cells, because this device has two that differ. */
 data class BudBattery(
     val left: Battery,
     val right: Battery,
 )
 
 /**
- * Spatial Audio's switch — `76` reads it, `74` writes it.
+ * Spatial Audio's switch: `76` reads, `74` writes.
  *
  * ```
- * → c0 ff 00 76 00 00 01 00 36     ← 00 ff 01 76 01 00 <on> 00 00 <sum>
- * → c0 ff 00 74 01 00 <on> 01 00 <sum>
+ * -> c0 ff 00 76 00 00 01 00 36     <- 00 ff 01 76 01 00 <on> 00 00 <sum>
+ * -> c0 ff 00 74 01 00 <on> 01 00 <sum>
  * ```
  *
- * ✅ **`76` was named by ablation, not by pattern.** It answers `01` while the feature
- * is on, which is only *consistent* with being its state — the trap `docs/sony-settings.md`
- * records for the codec row. So: switch it off, force-stop the vendor app, relaunch it
- * cold, and diff the whole enumeration against one taken with it on. Exactly one frame
- * moved; the other eleven came back byte for byte. The app also drew the switch off on
- * that cold start, so it reads the state from the device rather than remembering it.
- *
- * ⚠ **`76` answers with its own id, not `77`.** See [JLabFrame.replyTo].
- *
- * **The switch and the mode are SEPARATE frames here**, unlike the JBL's `aa 9d`
- * which carries both and therefore cannot be written apart. Setting both on a JLab is
- * two writes, and either can land without the other.
+ * `76` identified by switching the feature off, cold-starting the vendor app, and
+ * diffing the full enumeration: only this frame changed. It answers with its own
+ * id ([JLabFrame.replyTo]). Switch and mode are separate frames, so either can be
+ * written without the other.
  */
 object JLabSpatial {
     const val ASK: Byte = 0x76
@@ -189,22 +129,16 @@ object JLabSpatial {
 }
 
 /**
- * What Spatial Audio renders for — `50` reads, `52` writes.
+ * What Spatial Audio renders for: `50` reads, `52` writes.
  *
  * ```
- * → c0 ff 00 50 00 00 01 00 10     ← 00 ff 01 51 02 00 <mode> 00 00 00 <sum>
- * → c0 ff 00 52 01 00 <mode> 01 00 <sum>
+ * -> c0 ff 00 50 00 00 01 00 10     <- 00 ff 01 51 02 00 <mode> 00 00 00 <sum>
+ * -> c0 ff 00 52 01 00 <mode> 01 00 <sum>
  * ```
  *
- * `00` Music · `01` Movie, both driven from the app's own tiles and read back.
- *
- * ⚠ **These are NOT [SpatialMode]'s wire values.** The JBL numbers the same idea
- * `01` Music · `02` Movie · `03` Game; this device starts at zero and has no Game. A
- * table shared between the two would be wrong on every value, so the mapping is spelled
- * out here and [SpatialMode] is used only as the vocabulary.
- *
- * **GAME is unreachable on this device** — its app offers two tiles. [of] returns null
- * for anything else rather than inventing a third.
+ * `00` Music, `01` Movie. Not [SpatialMode]'s wire values (the JBL's start at `01`
+ * and include Game); [SpatialMode] is only the vocabulary. No Game here: [of]
+ * returns null for it.
  */
 object JLabSpatialMode {
     const val ASK: Byte = 0x50
@@ -232,8 +166,7 @@ object JLabSpatialMode {
 
                 SpatialMode.MOVIE -> 0x01
 
-                // ⚠ Refused rather than coerced: sending Music for Game would report
-                // success for a mode the device was never put into.
+                // Refused rather than sent as Music.
                 SpatialMode.GAME -> return null
             }
         return JLabFrame.request(SET, m)
@@ -241,76 +174,29 @@ object JLabSpatialMode {
 }
 
 /**
- * The equaliser — `48` reads the live curve, `70` reads all four presets.
+ * The equaliser: `48` reads the live curve, `70` reads all four presets.
  *
  * ```
- * → c0 ff 00 48 00 00 01 00 08    ← 00 ff 01 49 0b 00 <preset> <10 levels> 06 00 <sum>
- * → c0 ff 00 70 00 00 01 00 30    ← 00 ff 01 71 1e 00 <4 × 10 levels> 00 00 <sum>
+ * -> c0 ff 00 48 00 00 01 00 08    <- 00 ff 01 49 0b 00 <preset> <10 levels> 06 00 <sum>
+ * -> c0 ff 00 70 00 00 01 00 30    <- 00 ff 01 71 1e 00 <4 x 10 levels> 00 00 <sum>
+ * -> c0 ff 00 4a 0b 00 <preset> <10 levels> 01 00 <sum>
+ * <- 00 ff 01 4b 0b 00 ...         does not echo what was written
  * ```
  *
- * ✅ **The preset index is corroborated by the app's own screen**, not assumed: `49`
- * answered `03` while the app had **Custom** — the fourth of EQ1/EQ2/EQ3/Custom — ticked,
- * and preset 3's ten bytes inside `71` are byte-identical to `49`'s curve.
+ * Presets are EQ1, EQ2, EQ3, Custom (index 3, matching the app's screen). The write
+ * was captured from the vendor app. `4b` reports neither request nor state, so
+ * [Drivers.JLabQcy.setEq] re-reads `48`.
  *
- * ⚠ **WRITABLE AT THE USER'S EXPLICIT REQUEST.** It shipped read-only first,
- * because selecting any of EQ1/EQ2/EQ3 — all flat `78` — RAISES the two bands the live
- * Custom curve cuts to `5a`. That is still true and the card says so; what changed is that
- * he asked for the control.
+ * Writable at the user's explicit request. EQ1-3 are flat (`78`) while Custom cuts
+ * two bands to `5a`, so selecting a preset raises them; the card says so.
  *
- * ```
- * → c0 ff 00 4a 0b 00 <preset> <10 levels> 01 00 <sum>
- * ← 00 ff 01 4b 0b 00 …    does NOT echo what was written
- * ```
+ * `49`'s ten bytes are the Custom slot's, not the selected preset's: selecting
+ * presets 0 and 1 moved the index but the bytes stayed at slot 3's curve, and `71`
+ * was unchanged. Whether the sound changes is not readable; assume the cut bands
+ * were raised. Restoring with `custom` confirms trivially, since it re-sends slot
+ * 3's own contents.
  *
- * ✅ **The frame was CAPTURED, not composed.** The SDK named it `P(B,[B)` — preset plus a
- * byte array — and a capture then confirmed the layout exactly, taken in the safe
- * direction by dragging one band DOWN in the vendor app rather than by tapping a preset:
- * `4a 0b 00 03 78 78 5a 78 78 78 5a 78 78 50 01 00`, with 16k moved from `78` to `50`.
- * `0b` is 11 — preset plus ten levels — and it agrees with the read's own length prefix.
- *
- * **`4b` answered preset `01` and a flat curve after a write of preset `03`**, so it
- * reports neither the request nor the state. [Drivers.JLabQcy.setEq] re-reads `48`.
- *
- * ✅ **A SECOND PRESET INDEX IS MEASURED.** `eq 1` was selected on our
- * own card and `49` re-read preset `0`, so the preset byte is observed at two values and
- * writing an index is no longer an extension of a single capture. The original selection
- * was restored in the same step and the device ended byte-identical to where it started.
- *
- * **BUT THE TEN LEVEL BYTES DID NOT LAND, and that is the finding.** The card sends a
- * slot's OWN stored curve, so `eq 1` carried slot 0's flat `78`s — and `49` answered
- * preset `0` still holding the CUT curve, `78 78 5a 78 78 78 5a 78 78 78`.
- * `DeviceController` reported `Contradicted`, naming the disagreement instead of
- * reporting a write it could not see.
- *
- * ✅ **The `Contradicted` alone carries that, without leaning on the `71` capture.** The
- * outcome fires only when the re-read differs from what was REQUESTED, and the request was
- * whatever slot 0 held at that moment — so slot 0 was not the cut curve, and the cut curve
- * came back regardless. Calling those levels "flat `78`s" is the capture
- * talking; that they were not what returned is today's measurement.
- *
- * ✅ **RESOLVED THE SAME DAY: `49`'s ten bytes are the CUSTOM SLOT'S, not the selected
- * preset's.** A second non-custom index was driven — `eq 2`, slot 1 — with `71` printed
- * beside it, which made the slot table readable for the first time. It reads
- * `[flat, flat, flat, cut]` LIVE rather than from the capture: slots 0, 1 and 2
- * are all `78`, and only slot 3 carries the two cuts. Selecting `0` and selecting `1` each
- * moved the index and each left the ten bytes sitting at slot 3's cut curve, so the bytes
- * do not follow the index. `71` itself came back unchanged by both writes — a preset write
- * does not clobber the stored curves.
- *
- * **What that still does NOT settle is whether the SOUND changed.** The device may be
- * loading the flat curve and merely misreporting it here, or declining the selection
- * outright; no read this protocol offers separates those, and only a listener or the
- * vendor app's own screen could. **Assume the two cut bands WERE raised** for the seconds
- * each selection stood — that is the safe direction and it is what the card warns.
- *
- * **Restoring by tapping `custom` CONFIRMS for free and proves nothing.** It sends slot
- * 3 its own contents, so the re-read agrees whether or not the levels were applied. The
- * restore is sound; the `Confirmed` beside it is not evidence.
- *
- * **The levels are RAW DEVICE UNITS and this deliberately does not convert them.** No
- * capture establishes what `78` and `5a` mean in dB, nor what the endpoints are. Calling
- * them gains would put a number on a card that nothing measured supports — the same
- * invention [SonyEq.RANGE] is careful to attribute to the vendor's own axis.
+ * Levels are raw device units; their dB values are unknown.
  */
 object JLabEq {
     const val ASK: Byte = 0x48
@@ -318,7 +204,7 @@ object JLabEq {
     const val ASK_PRESETS: Byte = 0x70
     const val REPLY_PRESETS: Byte = 0x71
 
-    /** Read off the vendor app's own axis labels, so it names the app's bands. */
+    /** From the vendor app's axis labels. */
     val HZ = listOf(32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
 
     const val BANDS = 10
@@ -339,10 +225,8 @@ object JLabEq {
     const val SET: Byte = 0x4a
 
     /**
-     * ⚠ **This can RAISE band levels**, which on this device is the whole hazard: the
-     * stored presets are flat and the live Custom curve is cut in two places. Refuses a
-     * curve that is not exactly [BANDS] long rather than padding one — a short array
-     * would write whatever followed it in memory into somebody's treble.
+     * Can raise band levels (presets are flat, the live Custom curve has two cuts).
+     * Refuses a curve that is not exactly [BANDS] long.
      */
     fun set(preset: Int, levels: List<Int>): OutFrame? {
         if (levels.size != BANDS) return null
@@ -350,7 +234,7 @@ object JLabEq {
         return JLabFrame.request(SET, preset.toByte(), *levels.map { it.toByte() }.toByteArray())
     }
 
-    /** All four stored curves, in the order the device lists them. */
+    /** All four stored curves, in the device's order. */
     fun allPresets(r: ByteArray): List<List<Int>>? {
         val f = JLabFrame.replyTo(r, REPLY_PRESETS, atLeast = 6 + PRESETS * BANDS) ?: return null
         return (0 until PRESETS).map { p ->
@@ -359,56 +243,33 @@ object JLabEq {
     }
 }
 
-/**
- * One stored curve, and which slot the device keeps it in.
- *
- * ⚠ **Not [EqCurve], whose `bands` carry a dB gain.** Nothing establishes a unit for
- * these, so they stay integers — see [JLabEq].
- */
+/** One stored curve and its slot. Not [EqCurve]: these levels have no known dB unit. */
 data class JLabCurve(
     val preset: Int,
     val levels: List<Int>,
 )
 
 /**
- * Safe Hearing — the exposure ceiling. `66` reads it.
+ * Safe Hearing, the exposure ceiling: `66` reads, `68` writes.
  *
  * ```
- * → c0 ff 00 66 00 00 01 00 26     ← 00 ff 01 67 01 00 <level> 00 00 <sum>
+ * -> c0 ff 00 66 00 00 01 00 26     <- 00 ff 01 67 01 00 <level> 00 00 <sum>
+ * -> c0 ff 00 68 01 00 <level> 01 00 <sum>     <- 00 ff 01 69 01 00 01 00 00 <sum>
  * ```
  *
- * ✅ **Measured at two values**, which is why this is a decode and not the
- * reader+2 rule guessing: `67` read `00` in two cold enumerations taken while the app's
- * slider sat on `Default`, then `02` in a third taken with it on `85 dB Limit`. One
- * variable, one byte.
+ * A higher value is a lower ceiling: `02` is the most protective, `00` the least.
+ * Values identified going down from `Default` and back.
  *
- * ⚠ **A HIGHER VALUE IS A LOWER CEILING, and reading it the other way round is the
- * mistake this control punishes.** `02` is the most protective setting and `00` is the
- * least. Anything that sorts or compares these numbers as "loudness" has them backwards.
- *
- * **THE WRITER EXISTS BECAUSE THE USER ASKED FOR IT — explicitly.** It was
- * shipped read-only first, with a test asserting the absence, precisely so that adding one
- * had to be a decision rather than a refactor. That decision was taken; this comment is
- * the record of it, and nothing here should be read as the default for a control of this
- * kind. The JBL's Max Volume Limiter and PSAP remain read-only.
- *
- * ```
- * → c0 ff 00 68 01 00 <level> 01 00 <sum>     ← 00 ff 01 69 01 00 01 00 00 <sum>
- * ```
- *
- * **`69` answers `01` whichever level was written**, so it is a bare acknowledgement
- * carrying no state. A caller that believes it reports success for a write the device
- * declined — [Drivers.JLabQcy.setSafeHearing] re-reads instead.
- *
- * The three values were identified **downward from `Default` and back**, so the ceiling
- * was never above where it started at any point in the identification.
+ * The writer exists because the user explicitly asked for it; the JBL's Max Volume
+ * Limiter and PSAP stay read-only. `69` answers `01` for every level, so
+ * [Drivers.JLabQcy.setSafeHearing] re-reads.
  */
 object JLabSafeHearing {
     const val ASK: Byte = 0x66
     const val REPLY: Byte = 0x67
     const val SET: Byte = 0x68
 
-    /** ⚠ Ordered as the device numbers them, which is most-permissive first. */
+    /** In the device's order: most permissive first. */
     enum class Level(
         val wire: Byte,
     ) {
@@ -430,39 +291,26 @@ object JLabSafeHearing {
     }
 
     /**
-     * ⚠ **This can RAISE an exposure ceiling** — `DEFAULT` is the least protective of the
-     * three. It is a plain setter because the device offers a plain setting, and the
-     * judgement about when to call it belongs to the caller and to whoever is wearing
-     * them, not to a clamp invented here that would silently refuse what the vendor app
-     * does freely.
+     * Can raise the exposure ceiling (`DEFAULT` is the least protective). A plain setter:
+     * when to use it is the caller's and the wearer's decision.
      */
     fun set(level: Level): OutFrame = JLabFrame.request(SET, level.wire)
 }
 
 /**
- * What each tap does — `4c` reads the map.
+ * What each tap does: `4c` reads the map.
  *
  * ```
- * → c0 ff 00 4c 00 00 01 00 0c
- * ← 00 ff 01 4d 1b 00 <12 × (side, gesture, action)> 05 00 <sum>
+ * -> c0 ff 00 4c 00 00 01 00 0c
+ * <- 00 ff 01 4d 1b 00 <12 x (side, gesture, action)> 05 00 <sum>
  * ```
  *
- * ✅ **Corroborated row for row against the app's own screen**, which is why this is a
- * decode rather than a shape: the twelve triples are exactly the two sides × six gestures
- * the Touch Controls screen draws, in its order, and the actions it names against them.
+ * The twelve triples match the app's Touch Controls screen row for row. Which side
+ * is which is unknown (both sides were always identical), so [Side] is named by wire
+ * value. Only six actions have been seen; [Action.of] returns null for others.
  *
- * ⚠ **WHICH SIDE IS WHICH IS NOT ESTABLISHED.** Both sides carried identical maps in
- * every capture, so nothing distinguishes `01` from `02`. [Side] says so in its own name
- * rather than claiming left and right. **The test:** change one side in the vendor app and
- * see which byte moves — it needs a writer this does not have.
- *
- * **Six actions of an unknown set.** Only the values the device was already using have
- * been seen; the gaps are not evidence that nothing lives there. [Action.of] returns null
- * rather than guessing.
- *
- * **READ ONLY.** `4e` follows from reader+2 and has never been captured, and the vendor
- * app itself draws this screen with no editable control — every row is inert, so there was
- * nothing to capture even with the app driving.
+ * Read only: `4e` (reader + 2) has never been captured, and the vendor app's screen
+ * has no editable control.
  */
 object JLabTouch {
     const val ASK: Byte = 0x4c
@@ -475,7 +323,7 @@ object JLabTouch {
     enum class Side(
         val wire: Byte,
     ) {
-        /** Named by wire value on purpose — see the class note. */
+        /** Named by wire value; see the class note. */
         FIRST(0x01),
         SECOND(0x02),
         ;
@@ -485,7 +333,7 @@ object JLabTouch {
         }
     }
 
-    /** The app's own order, top to bottom, and the device numbers them the same way. */
+    /** The app's order, top to bottom, which is also the device's numbering. */
     enum class Tap(
         val wire: Byte,
     ) {
@@ -520,10 +368,7 @@ object JLabTouch {
 
     fun get(): OutFrame = JLabFrame.read(ASK)
 
-    /**
-     * ⚠ An unrecognised side, gesture or action drops that entry rather than the map:
-     * one unknown action byte should not blank a screen that decoded eleven others.
-     */
+    /** An unrecognised side, gesture or action drops that entry, not the whole map. */
     fun state(r: ByteArray): Map<Pair<Side, Tap>, Action>? {
         val f = JLabFrame.replyTo(r, REPLY, atLeast = 6 + ENTRIES * TRIPLE) ?: return null
         return buildMap {

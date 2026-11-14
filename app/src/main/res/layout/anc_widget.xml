@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  ⚠ RemoteViews, not Compose: a widget is drawn by the launcher's process, so only
-  the handful of views RemoteViews supports exist here. LinearLayout and TextView
-  are; anything cleverer fails at inflate time, in the launcher, where the stack
-  trace does not reach us.
+  RemoteViews, not Compose: the launcher's process draws a widget, so only the views
+  RemoteViews supports work. Anything else fails at inflate time in the launcher, where
+  the stack trace does not reach us.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"

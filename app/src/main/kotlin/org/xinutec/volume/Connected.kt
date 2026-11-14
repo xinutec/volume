@@ -8,17 +8,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Which bonded devices are actually here.
- *
- * ⚠ **Bonded is not connected**, and the first version of this screen conflated
- * them — it listed a paired speaker that was not in the room and offered a Connect
- * that could only fail slowly. Nothing in this app can be driven over a link that
- * does not exist, so the list is built from this.
- *
- * A2DP and headset, unioned: a pair of headphones is on at least one of them, and
- * which one depends on whether something is playing. `BluetoothManager`'s own
- * `getConnectedDevices` only answers for GATT, so the profile proxies are the
- * public route to the BR/EDR answer.
+ * Which bonded devices are connected now; nothing can be driven over a link that does
+ * not exist. A2DP and headset combined: headphones are on at least one, depending on
+ * whether audio is playing. `BluetoothManager.getConnectedDevices` only covers GATT.
  */
 object Connected {
     private const val PROXY_MS = 3000L
@@ -54,7 +46,7 @@ object Connected {
         } catch (expected: SecurityException) {
             emptyList()
         } finally {
-            // Proxies are a limited resource and leak across activity restarts.
+            // Proxies are limited and leak across activity restarts.
             proxy?.let { runCatching { adapter.closeProfileProxy(profile, it) } }
         }
     }

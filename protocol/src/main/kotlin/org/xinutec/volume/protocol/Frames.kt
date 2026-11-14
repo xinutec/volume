@@ -1,26 +1,16 @@
 package org.xinutec.volume.protocol
 
 /**
- * Say what a frame MEANS, so it can be read before it is sent.
+ * Describes what a frame means, so it can be read before it is sent: hex
+ * transpositions (`aa 77 03 00 06 05` vs `... 05 06`) are not checkable by eye.
  *
- * ⚠ **This exists because hex is not checkable by a person.** `aa 77 03 00 06 05` and
- * `aa 77 03 00 05 06` differ by a transposition and bind a different button to a
- * different action; "left button → next track" does not. #1038 asked for it as
- * dry-run-by-default, and the value is entirely in the reading, not in the sending.
- *
- * **An unknown command MUST read as unknown.** This text is consulted INSTEAD of the
- * bytes — that is the point of it — so a guessed name does not merely mislead, it sends
- * the wrong frame wearing a confident label. Every path here either names something it
- * can derive or says plainly that it cannot. There is no "probably".
+ * The text is read instead of the bytes, so an unknown command must read as unknown;
+ * nothing here guesses a name.
  */
 object Frames {
     /**
-     * The BES commands this repo has actually decoded.
-     *
-     * **Hand-maintained, and that is a known cost** — a new `JblXxx` object added
-     * without a line here reads as "unknown command", which is the SAFE direction: it
-     * degrades to honest hex rather than to a wrong name. Deriving it would need
-     * reflection over the objects, which this module deliberately does not use.
+     * The BES commands decoded so far. Maintained by hand: a new command missing here reads
+     * as unknown, which is the safe direction.
      */
     private val BES_NAMES =
         mapOf(
@@ -33,9 +23,7 @@ object Frames {
             0x91 to "ANC",
             0x93 to "voice prompts",
             0x94 to "serial number",
-            // ⚠ Adjacent on purpose: `95` wipes the device and `97` only switches it
-            // off. `JblPowerOff` warns that a slip between them is unrecoverable, and
-            // this line is what makes the slip READABLE before it is sent.
+            // Adjacent on purpose: `95` wipes the device, `97` switches it off.
             0x95 to "FACTORY RESET",
             0x97 to "power off",
             0x98 to "VoiceAware",
@@ -55,13 +43,9 @@ object Frames {
         )
 
     /**
-     * A sentence describing [payload] as sent to [uuid], or to GATT when that is null.
-     *
-     * [table] names which of the Sony's two command tables applies, as in
-     * [Hazards.check] — the same byte means different things on each and the payload
-     * cannot say which. ⚠ **No default on purpose**: a defaulted table once meant a
-     * forgotten argument silently classified against the wrong table. For a non-Sony
-     * payload it is threaded but unread.
+     * A sentence describing [payload] sent to [uuid] (GATT when null). [table] says which
+     * Sony command table applies, as in [Hazards.check]; no default. Unused for non-Sony
+     * payloads.
      */
     fun describe(uuid: String?, payload: ByteArray, table: SonyTable): String =
         when {
@@ -84,23 +68,14 @@ object Frames {
     }
 
     /**
-     * ⚠ **DIRECTION IS DECIDED BY THE COMMAND BYTE, NEVER BY SHAPE.** A BES getter and its
-     * setter are the same size: `JblAutoPlay.get()` is `aa 21 01 38` and `set(true)` is
-     * `aa 35 01 01` — both four bytes with `01` at index 2. **Reading that shape calls the
-     * SETTER a "read"**, which is the worst thing this sentence can do: its whole job is to
-     * make a wrong frame visible before it is sent.
+     * Direction comes from the command byte, never the shape: `JblAutoPlay.get()`
+     * (`aa 21 01 38`) and `set(true)` (`aa 35 01 01`) look alike.
      *
-     * So "read" is claimed on POSITIVE evidence only, and there are exactly two kinds.
-     * `Bes.STATUS_GET`, which is always one. And `aa <named cmd> 01 01` — the other getter
-     * convention — which is safe **because every setter built on a named command carries a
-     * `SET` sub-command and a length of 2 or more**. The lone four-byte setter shape,
-     * `aa <SET> 01 <v>`, uses a dedicated setter byte (`JblAutoPlay.SET` = `35`) that is
-     * deliberately NOT in [BES_NAMES], so it cannot collide.
-     *
-     * Anything else reports its payload size and asserts no direction — a frame whose
-     * direction is unknown must READ as unknown, exactly like an unknown command. The
-     * gesture path above is the third positive case: it says "write" because it has decoded
-     * the binding being made.
+     * "read" needs positive evidence: `Bes.STATUS_GET`, or `aa <named cmd> 01 01`. The
+     * latter is safe because setters on named commands carry a SET sub-command and length
+     * 2 or more, and the four-byte setter shape uses dedicated bytes (`35`) not in
+     * [BES_NAMES]. Anything else states its size and no direction; gestures say "write"
+     * because the binding is decoded.
      */
     private fun bes(payload: ByteArray): String {
         val cmd =
@@ -116,12 +91,8 @@ object Frames {
     }
 
     /**
-     * True only when this BES frame is POSITIVELY a read — see [bes] for why shape alone
-     * cannot decide it.
-     *
-     * ⚠ **Shared with [reads] deliberately.** The sentence printed to a person and the rule
-     * deciding whether bytes leave the phone must not be able to disagree; two copies of
-     * this would drift, and the printed line would stop describing what actually happened.
+     * Whether this BES frame is positively a read ([bes]). Shared with [reads] so the
+     * printed sentence and the send gate cannot disagree.
      */
     private fun besReads(payload: ByteArray): Boolean {
         val cmd = payload.getOrNull(1)?.toInt()?.and(0xff) ?: return false
@@ -132,33 +103,20 @@ object Frames {
             payload[3] == 0x01.toByte()
     }
 
-    /**
-     * BMAP says it outright: byte 2 is the operator and `01` is GET.
-     *
-     * ⚠ `02` SET_GET both writes and reads, and `05` START opens a transaction. Neither is
-     * a read. Only a bare GET qualifies.
-     */
+    /** BMAP: byte 2 is the operator, `01` GET. `02` SET_GET and `05` START are not reads. */
     private fun boseReads(payload: ByteArray): Boolean =
         payload.size >= 4 && payload[2] == BoseOperator.GET.code
 
     /**
-     * True only when [payload] is POSITIVELY a read — never as a default.
-     *
-     * ⚠ **THE POINT IS WHAT THIS RETURNS FOR A FRAME IT CANNOT PLACE: false.** It gates
-     * the dry-run, so "I cannot tell" has to mean "do not send". Once `06 01 00`
-     * was sent seven times as a probe and the device re-framed the STREAM into a SET to
-     * block `06` that nobody typed; a classifier that guessed "probably a read" for
-     * anything unfamiliar would have passed every one of them.
-     *
-     * Reads are not gated, because dry-running them would make this tool useless for the
-     * job it exists to do. The rule is about MUTATION, and a read mutates nothing.
+     * Whether [payload] is positively a read. False for anything it cannot place, because
+     * this gates the dry-run: unknown means do not send. Reads are not gated; they change
+     * nothing.
      */
     fun reads(uuid: String?, payload: ByteArray): Boolean =
         when {
             payload.isEmpty() -> false
 
-            // No Sony get/set rule here survives inspection, so every Sony frame counts
-            // as unknown. Fail closed rather than invent a convention.
+            // No reliable Sony get/set rule, so every Sony frame counts as unknown.
             uuid.equals(Channels.SONY, ignoreCase = true) -> false
 
             uuid.equals(Channels.SPP, ignoreCase = true) -> boseReads(payload)
@@ -169,10 +127,7 @@ object Frames {
         }
 
     /**
-     * `aa 77 03 <SET> <gesture> <action>` spelled out as the binding it makes.
-     *
-     * ⚠ **The action is the SIXTH byte.** Reading index 4 gets the GESTURE, which is the
-     * off-by-one that once let all three volume bindings past [Hazards] — see its note.
+     * `aa 77 03 <SET> <gesture> <action>` as the binding it makes. The action is the sixth byte.
      */
     private fun gesture(payload: ByteArray): String? {
         if (payload.getOrNull(1) != JblGestures.CMD) return null

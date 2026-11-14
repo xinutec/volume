@@ -8,13 +8,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 
-/**
- * One RFCOMM exchange, reported in full.
- *
- * #783 asks for raw bytes rather than a verdict, because #785 is built from the
- * bytes. So every field here is what actually crossed the wire, and the
- * interpretation is left to the caller.
- */
+/** One RFCOMM exchange, reported in full: every field is what crossed the wire. */
 data class Exchange(
     val secure: Boolean,
     val sent: ByteArray,
@@ -38,17 +32,12 @@ data class Exchange(
 
 object Probe {
     /**
-     * Open [uuid] on [device], write [payload], and read whatever comes back.
+     * Opens [uuid] on [device], writes [payload], and reads whatever comes back.
      *
-     * Tries the secure socket first and falls back to the insecure one. That is not
-     * cargo cult: an RFCOMM connect to a vendor channel commonly fails with "read
-     * failed, socket might closed" when the remote declines the SSP-authenticated
-     * link, and the insecure variant is what the vendor apps effectively get. Which
-     * one worked is reported, because it is part of the answer.
-     *
-     * ⚠ Only one app may hold a device's RFCOMM channel. If the vendor app is
-     * running this will fail to connect, and that failure says nothing about
-     * whether the protocol is speakable — force-stop it first.
+     * Tries the secure socket, then the insecure one: a vendor channel often refuses the
+     * SSP-authenticated link ("read failed, socket might closed"). Which worked is
+     * reported. Only one app can hold a device's RFCOMM channel, so force-stop the vendor
+     * app first, or the connect fails for that reason.
      */
     fun exchange(
         adapter: BluetoothAdapter,
@@ -58,7 +47,7 @@ object Probe {
         totalMs: Long,
         quietMs: Long,
     ): Exchange {
-        // Discovery starving the connect attempt is a classic; cheap to rule out.
+        // Discovery can starve the connect attempt.
         runCatching { adapter.cancelDiscovery() }
 
         var lastError: String? = null
@@ -81,8 +70,7 @@ object Probe {
             } catch (e: IOException) {
                 lastError = "${if (secure) "secure" else "insecure"}: ${e.message}"
             } catch (e: SecurityException) {
-                // Missing BLUETOOTH_CONNECT — a different failure entirely, and one
-                // no retry fixes, so do not burn the insecure attempt on it.
+                // Missing BLUETOOTH_CONNECT: no retry fixes it, so skip the insecure attempt.
                 return Exchange(
                     secure,
                     payload.bytes,
@@ -97,28 +85,15 @@ object Probe {
     }
 
     /**
-     * Send many packets down ONE socket and report what each drew back.
+     * Sends many packets down one socket and reports what each drew back. Needed for
+     * transactions: the Bose ANC write is an operator-`05` Start, then the edit, which is
+     * ignored without it (the device echoes the unchanged state). Other Bose writes (EQ,
+     * multipoint, button) take a plain `02` (`docs/bose-settings.md`).
      *
-     * ⚠ **One socket is not merely an optimisation — some commands are only
-     * expressible this way.** The Bose ANC write is transactional: the app opens
-     * with an operator-`05` (Start) packet and the edit that follows is ignored
-     * without it. A tool that opens a fresh connection per packet cannot send it at
-     * all, and the failure is silent — the device accepts the packet and echoes the
-     * *unchanged* state back, which reads like a wrong field rather than a missing
-     * transaction.
-     *
-     * **Not every Bose write needs one**, and assuming so is its own trap: EQ,
-     * multipoint and the Action button each took a plain operator-`02` Set and the
-     * echoed state changed. `docs/bose-settings.md`.
-     *
-     * Replies cannot be attributed to sends with certainty: these devices also emit
-     * unsolicited notifications, and a slow answer lands in the next packet's
-     * window. [onResult] therefore reports what arrived *after* a send, not what
-     * the send provably caused.
-     *
-     * This is protocol-agnostic and will happily send writes. The read-only
-     * guarantee belongs to [org.xinutec.volume.protocol.Sweep], which builds only
-     * Get-shaped packets.
+     * Replies cannot be tied to sends with certainty: devices also send unsolicited
+     * notifications, and slow answers land in the next window. [onResult] reports what
+     * arrived after a send. Sends anything, writes included; read-only sweeps come from
+     * [org.xinutec.volume.protocol.Sweep].
      */
     fun exchangeAll(
         adapter: BluetoothAdapter,
@@ -129,25 +104,10 @@ object Probe {
         quietMs: Long,
         reconnect: Boolean = false,
         /**
-         * Given what just arrived, **every** reply to send before the next packet.
-         * Sony's protocol needs this: the device expects its DATA frames to be
-         * acknowledged, and a peer that never does eventually stops being told
-         * anything — which reads as "that command returns no data".
-         *
-         * **A list, because a window can hold more than one frame and each wants its
-         * own ack.** This once returned a single reply and acked only the
-         * last DATA frame. `Drivers.SonyXm4` had the identical defect.
-         *
-         * **WHEN, not how many.** Acking every frame after the window closed still ran
-         * one behind, because the XM4 is **stop-and-wait**: it withholds its next DATA
-         * frame until the current one is acknowledged. Measured — a
-         * volunteered `13` battery notify arrived first, the device retransmitted it
-         * four times across the remaining 2.5 s, the real answer never came, and the
-         * six exchanges after it were each one window late.
-         *
-         * So this is now called from [readAcking], which acks mid-window. ✅ **That cures
-         * it**: the same eight-packet run, re-measured, gave every packet its own answer
-         * and exactly one copy of each frame.
+         * Given what just arrived, every ack to send. Sony expects each DATA frame acked; a
+         * window can hold several. Called from [readAcking], mid-window: the XM4 is
+         * stop-and-wait, and acking after the window closes leaves every later reply one
+         * window late.
          */
         acksFor: (ByteArray) -> List<OutFrame> = { emptyList() },
         onResult: (sent: ByteArray, got: ByteArray, killedLink: Boolean) -> Unit,
@@ -155,8 +115,7 @@ object Probe {
         runCatching { adapter.cancelDiscovery() }
         var socket = open(device, uuid) ?: return "could not connect"
         try {
-            // Drain anything the device volunteers on connect, so the first packet's
-            // window is not polluted by a greeting.
+            // Drain what the device volunteers on connect, before the first packet.
             readFor(socket.inputStream, 700, 300)
             for (p in packets) {
                 try {
@@ -164,10 +123,9 @@ object Probe {
                     socket.outputStream.flush()
                     onResult(p.bytes, readAcking(socket, perMs, quietMs, acksFor), false)
                 } catch (e: IOException) {
-                    // ⚠ The Fast Pair devices (JBL, JLab) reject a message they do not
-                    // like by DROPPING THE LINK rather than answering. A dead socket is
-                    // then a result about the packet, not a failure of the run, and
-                    // without reconnecting a sweep stops at its first miss.
+                    // The Fast Pair devices (JBL, JLab) reject a message by dropping the link, so a
+                    // dead
+                    // socket is a result for that packet; reconnect so a sweep continues.
                     if (!reconnect) return "${e.message}"
                     onResult(p.bytes, ByteArray(0), true)
                     runCatching { socket.close() }
@@ -183,7 +141,7 @@ object Probe {
         }
     }
 
-    /** Secure first, then insecure — see [exchange] for why both are tried. */
+    /** Secure first, then insecure; see [exchange]. */
     private fun open(device: BluetoothDevice, uuid: UUID): BluetoothSocket? {
         for (secure in listOf(true, false)) {
             val s =
@@ -201,11 +159,8 @@ object Probe {
     }
 
     /**
-     * Collect bytes until the link goes quiet for [quietMs], or [totalMs] elapses.
-     *
-     * Polls `available()` rather than blocking in `read()`: a blocking read on a
-     * Bluetooth socket cannot be interrupted, so a device that answers nothing would
-     * wedge the probe thread until the socket is closed under it.
+     * Collects bytes until the link is quiet for [quietMs] or [totalMs] passes. Polls
+     * `available()`: a blocking Bluetooth read cannot be interrupted.
      */
     private fun readFor(input: InputStream, totalMs: Long, quietMs: Long): ByteArray {
         val out = java.io.ByteArrayOutputStream()
@@ -227,19 +182,10 @@ object Probe {
     }
 
     /**
-     * [readFor], but acknowledging each frame the moment it completes.
-     *
-     * ✅ **This is what closed #1107 for the probe, and [readFor] is what caused it.**
-     * The device is stop-and-wait: it withholds its next DATA frame until the current
-     * one is acked. Acking only after the window therefore guaranteed that a window
-     * opening with a volunteered frame held *only* that frame, with the answer meant
-     * for this packet surfacing against the next one — and the device retransmitting
-     * the unacked frame four to six times meanwhile. Driven on the XM4.
-     *
-     * [acksFor] is called on the buffer so far and returns an ack per DATA frame in
-     * order, so the list only grows; `sent` is how much of it has already gone out.
-     * Sending an ack restarts the quiet timer, because having just prompted the
-     * device is precisely when more is expected.
+     * [readFor], acking each frame as it completes, for stop-and-wait devices (the XM4
+     * withholds its next DATA frame until the current one is acked). [acksFor] gets the
+     * buffer so far and returns one ack per DATA frame in order; `sent` counts those already
+     * sent. Sending an ack restarts the quiet timer.
      */
     private fun readAcking(
         socket: BluetoothSocket,

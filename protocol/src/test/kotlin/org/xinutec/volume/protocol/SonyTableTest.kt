@@ -4,10 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Which command table each Sony payload is sent on.
- *
- * ⚠ `48` is `VPT_SET_PARAM` on table 1 and `VOICE_GUIDANCE_SET_PARAM` on table 2, so a
- * payload framed on the wrong table is a different command, not a malformed one.
+ * Which command table each Sony payload is sent on: `48` is `VPT_SET_PARAM` on table 1
+ * and `VOICE_GUIDANCE_SET_PARAM` on table 2.
  */
 class SonyTableTest {
     @Test

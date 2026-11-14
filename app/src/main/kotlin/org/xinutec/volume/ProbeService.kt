@@ -10,28 +10,14 @@ import android.os.IBinder
 import android.util.Log
 
 /**
- * The probe, driven as a **service** rather than an activity.
+ * The probe as a foreground service. `am start` to an already-running activity can
+ * skip the intent ("its current task has been brought to the front"; `onNewIntent`
+ * does not fire), while a service gets `onStartCommand` for every start. That failure
+ * did not reproduce in 20 runs afterwards, so this is a structural fix, not a
+ * demonstrated one; `probe.sh`'s run-id check would catch a skipped run.
  *
- * ⚠ **This exists because `am start` can fail to deliver an intent, silently.** When
- * the probe activity is already alive, `am` answers "its current task has been brought
- * to the front", `onNewIntent` does not fire, and the run does not happen — while the
- * previous run's transcript sits in the log looking exactly like the new one's. Twice
- * measured, cause never established, and the only reliable workaround was
- * `am force-stop`, which tears the app out of whatever split screen it was in. #967.
- *
- * A started service has no equivalent state: `onStartCommand` is called for **every**
- * start, by contract, and a service is not in the window stack so nothing on screen
- * moves. That is a structural argument, not a measured one — see below.
- *
- * **The delivery bug did not reproduce (20 runs, four conditions,
- * all green), so this fix has NOT been demonstrated to cure the symptom.** What was
- * verified is that the service path delivers reliably and disturbs nothing. If a
- * skipped run ever reappears, `probe.sh`'s run-id check is what will say so.
- *
- * **Foreground, and not for show.** A background service started from `adb` is
- * refused outright on this Android; and a probe run holds an RFCOMM socket for tens of
- * seconds, which is exactly what `connectedDevice` is for. The notification is the
- * price of the guarantee that the work is not killed mid-exchange.
+ * Foreground because a background service started from `adb` is refused, and a run
+ * holds an RFCOMM socket for tens of seconds (`connectedDevice`).
  */
 class ProbeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -39,21 +25,16 @@ class ProbeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         foreground()
         val op = intent?.getStringExtra("op") ?: "list"
-        // ⚠ First, and before anything can fail — `probe.sh` refuses a transcript that
-        // does not carry its own id, which is what makes a skipped run loud. #967.
+        // First, before anything can fail: `probe.sh` rejects a transcript without its own run id.
         intent?.getStringExtra("run")?.let { emit("run $it") }
-        // Off the main thread: an exchange blocks for seconds and a GATT map longer.
+        // Off the main thread: an exchange blocks for seconds.
         Thread {
             runCatching { Probes(this, ::emit).dispatch(op, intent) }
                 .onFailure { emit("FAILED: $it") }
-            // ⚠ [startId], not a bare stop: a second op arriving while this one runs
-            // must not be cancelled by the first one finishing.
+            // [startId]: a second op arriving meanwhile must not be stopped by this one finishing.
             stopSelf(startId)
         }.start()
-        // ⚠ NOT sticky. A redelivered probe intent would re-send whatever bytes it
-        // carried, to headphones nobody is looking at, after a restart nobody asked
-        // for — the same hazard as the repeated write in #967 and worse for being
-        // unattended.
+        // Not sticky: a redelivered intent would resend its bytes unattended.
         return START_NOT_STICKY
     }
 
@@ -62,7 +43,7 @@ class ProbeService : Service() {
             NotificationChannel(
                 CHANNEL,
                 "Probe runs",
-                // ⚠ MIN, so a headless instrument does not buzz the phone on every read.
+                // MIN, so the phone does not buzz on every read.
                 NotificationManager.IMPORTANCE_MIN,
             )
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)

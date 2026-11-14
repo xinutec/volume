@@ -1,105 +1,73 @@
 package org.xinutec.volume.protocol
 
 /**
- * What the screen shows for one headphone, and how it changes.
- *
- * Pure, and here rather than in `:app`, because the awkward parts of this UI are
- * not drawing — they are *which of several truths to show*. A device can be
- * unreachable, reachable but unidentified, or driven-but-unable-to-confirm, and
- * each is a different sentence. Getting those wrong is a bug a screenshot would
- * not reveal, so they are decided in tested code and the composable only renders.
+ * What the screen shows for one headphone. Here, pure and tested, because the hard
+ * part is choosing which sentence applies (unreachable, unidentified, driven but
+ * unconfirmable), which a screenshot would not catch.
  */
 data class DeviceCard(
-    /** The bonded name, which is what the owner recognises even when renamed. */
+    /** The bonded name, which the owner recognises. */
     val name: String,
     val address: String,
     val state: DeviceState,
     /**
-     * What this device reported when asked for its settings, or null if never asked.
-     *
-     * ⚠ **On the CARD, not on [DeviceState.Ready], and that is the fix for a real
-     * bug.** It lived on `Ready` first, and every write transitions the card
-     * `Ready → Busy → Ready` — [DeviceState.Busy] has no settings field, so the
-     * values were structurally destroyed by every ANC change and every refresh. The
-     * section then showed a "reading…" spinner that could never resolve, because the
-     * read is only triggered by opening it. Settings describe the headphones, not
-     * the state of this moment's connection, so they belong to the thing that
-     * persists across those transitions.
+     * What the device reported when asked for its settings, or null if never asked. On
+     * the card, not on [DeviceState.Ready], so it survives the Ready -> Busy -> Ready of
+     * every write.
      */
     val settings: Settings? = null,
     /**
-     * A question the DEVICE is asking its owner, waiting for an answer.
-     *
-     * ⚠ **Not a status line.** The XM4 will not commit a key-assign change until it is
-     * answered, and answering yes drops the audio link. So this is a real question about
-     * the owner's own connection, and the screen must put it to them rather than decide
-     * — see #965, where the whole feature was unreachable for eight days because nobody
-     * had subscribed to hear it.
+     * A question the device is asking its owner. The XM4 will not commit a key-assign
+     * change until it is answered, and yes drops the audio link, so the owner decides.
      */
     val asking: String? = null,
 ) {
-    /** Modes to offer, empty until we know what it is. */
+    /** Modes to offer; empty until the model is known. */
     val offer: List<AncMode>
         get() = (state as? DeviceState.Ready)?.modes.orEmpty()
 }
 
-/** Focus on Voice, and whether the device is in the mode that lets it move. */
+/** Focus on Voice, and whether the device is in the mode that allows changing it. */
 data class Focus(
     val on: Boolean?,
     val settable: Boolean,
 )
 
 /**
- * The QC45's ANC as the device actually models it — named slots on an eleven-point
- * scale, not a two-ended enum.
+ * The QC45's ANC as the device models it: named slots on an eleven-point scale, two
+ * built in and two the owner makes. Not part of [AncMode]: "Home" is a named level,
+ * not a kind of ANC.
  *
- * ⚠ **Deliberately NOT folded into [AncMode].** That enum names kinds of noise
- * control; this is a *list the owner edits*, two entries built in and two of their
- * own making, and its members' meanings are whatever they called them. Adding a
- * third enum entry was the obvious move and would have been wrong: "Home" is not a
- * kind of ANC, it is a level with a name on it.
- *
- * [active] can change **without this app doing anything** — the hardware button
- * cycles the slots. So it is read, never remembered.
+ * [active] changes when the hardware button cycles slots, so it is always read.
  */
 data class CncModes(
     val modes: List<BoseCncModes.Mode>,
     val active: Int?,
     /**
-     * ⚠ **The only place occupancy lives** — `1f 08`. A record's `[5]` is a view of this
-     * bit, not a field of its own, so a free slot cannot be found by looking at [modes]:
-     * an emptied slot still answers with a full-length record.
+     * Occupancy, from `1f 08`. A free slot cannot be found from [modes]: an emptied
+     * slot still answers with a full record.
      */
     val slots: BoseCncModes.Slots? = null,
 ) {
-    /** The slot the device says is selected, if it is one this list knows about. */
+    /** The slot the device says is selected, if this list has it. */
     val current: BoseCncModes.Mode?
         get() = modes.firstOrNull { it.slot == active }
 
-    /** The lowest slot the device says is empty, or null when the table is full. */
+    /** The lowest empty slot, or null when the table is full. */
     val free: Int?
         get() = slots?.let { s -> (0 until s.capacity).firstOrNull { !s.holds(it) } }
 }
 
 sealed interface DeviceState {
     /**
-     * Whether a link is OPEN — [Ready], or [Busy] doing something to it.
-     *
-     * **A property here rather than a disjunction at the call site, and #973 is
-     * exactly why.** The card's settings section was gated on `is Ready` alone. A write
-     * runs [Ready] → [Busy] → [Ready], so mid-write the section vanished, the card
-     * shrank from a screenful to one spinner line, `LazyColumn` clamped the scroll
-     * offset to 0 because there was no longer that much to scroll, and growing back did
-     * not restore it. Stable keys were not the cause; the content height was.
-     *
-     * Written out by hand, [Busy] is the arm a reader forgets — it is the transient
-     * one, and everything looks right until a write is in flight. So it is written once,
-     * here, beside the states themselves, and a caller cannot omit it.
+     * Whether a link is open: [Ready], or [Busy] using it. Defined once here because
+     * [Busy] is easy to forget: gating the settings section on `is Ready` alone made it
+     * vanish mid-write, shrinking the card and resetting the scroll.
      */
     val linkOpen: Boolean
         get() = this is Ready || this is Busy
 
-    /** Bonded and known to be drivable, but nothing has been opened yet. */
+    /** Bonded and drivable; nothing opened yet. */
     data object Idle : DeviceState
 
     data class Busy(
@@ -109,10 +77,8 @@ sealed interface DeviceState {
     /**
      * Connected and driving.
      *
-     * @param mode null when the mode cannot be read, which is a real state and not
-     *   "unknown yet" — a spinner there would wait forever. The JLab was the
-     *   example until its read was found; no device here is in that
-     *   state now, so null means "nobody has found the read yet".
+     * @param mode null when the device's mode cannot be read (no read is known for it),
+     *   not "not read yet".
      */
     data class Ready(
         val model: String,
@@ -121,31 +87,21 @@ sealed interface DeviceState {
         val note: Note? = null,
     ) : DeviceState
 
-    /** Not drivable, with the reason kept rather than flattened to "error". */
+    /** Not drivable, with the reason. */
     data class Unavailable(
         val why: String,
     ) : DeviceState
 
     /**
-     * Nothing answered on the transport that was tried, and asking again will not
-     * change that.
+     * Nothing answered on the transport tried, and retrying will not change that.
      *
-     * ⚠ **This is a verdict on ONE transport, not on the device.** The probe behind it
-     * only ever opens SPP, and a JBL LIVE PRO 2 in this state was found to be carrying
-     * `BES_GATT_SERVICE` on LE the whole time — the same control service the Tour One
-     * M2 is driven through. The wording says "over SPP" for that reason; widening it
-     * to "no control channel" claims a property of the device that was never measured.
+     * About one transport, not the device: the probe only opens SPP, and a JBL LIVE PRO
+     * 2 in this state had `BES_GATT_SERVICE` on LE all along. Hence "over SPP" in the
+     * wording.
      *
-     * **The distinction from [Unavailable] is RETRY, and one label once carried both.** "Would not connect" is a fact about this attempt — the pair
-     * was asleep, the radio was busy, another app held the channel — and the right
-     * offer is a Connect button. "SPP opened and it said nothing" is a fact about the
-     * DEVICE, and the same button re-runs a probe that cannot succeed.
-     *
-     * It is not merely a wasted tap: the probe WRITES. Identifying a Bose sends
-     * `00 01 01 00` then `01 06 01 00`, and `refresh()` calls it for every listed
-     * device on every connect broadcast — so a device in this state was being sent
-     * unsolicited vendor frames on a timer, which is exactly the class of action this
-     * repo refuses to take deliberately.
+     * Unlike [Unavailable], it offers no Connect: the probe writes Bose frames
+     * (`00 01 01 00`, `01 06 01 00`), and retrying would keep sending them to a device
+     * known not to answer.
      */
     data class NoControl(
         val why: String,
@@ -153,72 +109,44 @@ sealed interface DeviceState {
 }
 
 /**
- * Why there is nothing to show.
- *
- * ⚠ **These were one sentence, and it was false in four of the five cases.** An
- * empty list rendered "No headphones bonded to this phone" whatever had produced
- * it — with the radio off, with permission refused, with five pairs bonded and
- * none switched on. The worst is [BLUETOOTH_OFF]: `bondedDevices` reads as empty
- * when the adapter is disabled, so the app blamed its owner's pairing for its own
- * blindness, and the sentence sent them to the one settings screen that could not
- * help. Measured: thirteen bonded devices, that sentence on screen.
- *
- * The distinctions are here rather than in `:app` because they are a *decision*
- * about which fact is true, and each carries a different thing for the owner to
- * do. The words for them are the caller's, like [note]'s labels.
+ * Why the list is empty. Each case is a different fact with a different thing for
+ * the owner to do. Notably [BLUETOOTH_OFF]: `bondedDevices` is empty while the radio
+ * is off, which would otherwise read as nothing paired. The words are the caller's.
  */
 enum class Emptiness {
     /**
-     * Nothing has been asked yet — the first frame, before the first refresh.
-     *
-     * ⚠ Not a fact about the phone, and the only one here that is not. It exists
-     * because the invariant forces the opening screen to say something, and every
-     * other answer would be a claim we have not checked. It must not read like
-     * one: the right rendering is "looking", not a verdict.
+     * Nothing asked yet: the first frame, before the first refresh. Render it as
+     * "looking", not a verdict.
      */
     LOOKING,
 
-    /** No Bluetooth on this device at all — nothing to be done. */
+    /** No Bluetooth on this device. */
     NO_ADAPTER,
 
-    /** The radio is off. ⚠ Indistinguishable from [NONE_BONDED] by bonded set alone. */
+    /** The radio is off. Looks like [NONE_BONDED] from the bonded set alone. */
     BLUETOOTH_OFF,
 
-    /** We may not ask who is bonded, so we cannot know. */
+    /** Not permitted to ask who is bonded. */
     NOT_PERMITTED,
 
     /** Nothing is paired with this phone. */
     NONE_BONDED,
 
-    /** Pairs are known, none is switched on. The ordinary empty. */
+    /** Pairs are known, none switched on. The ordinary empty case. */
     NONE_CONNECTED,
 
-    /** Something is connected, but nothing this app can drive — a speaker, a laptop. */
+    /** Something is connected, but nothing this app can drive (a speaker, a laptop). */
     NONE_DRIVABLE,
 }
 
 /** The screen, in the order the list is drawn. */
 data class Screen(
     val cards: List<DeviceCard>,
-    /**
-     * Why [cards] is empty — required exactly when it is.
-     *
-     * The invariant is enforced rather than documented, because the defect this
-     * replaces was a caller emitting an empty list and leaving the reason to be
-     * guessed downstream. There is no default: a default is how one of these
-     * becomes a lie about the other five.
-     */
+    /** Why [cards] is empty; required exactly when it is, with no default. */
     val emptiness: Emptiness? = null,
     /**
-     * Which card the phone's audio is actually going to, or null when it is going
-     * somewhere that is not on this screen.
-     *
-     * ⚠ **One address here, not a boolean on every card.** It was a boolean per card
-     * first, and two staleness bugs were copies of this single fact
-     * disagreeing: [reconciled] stamped them on the connect broadcast, before the audio
-     * framework had the A2DP output, and the re-stamp that fixed that rode on state
-     * changes which a later fix removed. One value written in one place cannot go stale
-     * somewhere else.
+     * Which card the phone's audio goes to, or null if it goes elsewhere. One address,
+     * not a flag per card: per-card copies went stale twice.
      */
     val activeAddress: String? = null,
 ) {
@@ -229,44 +157,31 @@ data class Screen(
     }
 
     /**
-     * The phone's media volume IS this card's volume, so a slider on it is real.
+     * Whether the phone's media volume is this card's volume, so a slider on it is
+     * real. A question for the screen: it needs the card's state and the global routing.
      *
-     * **Asked of the screen, because it is a question about both.** Which device
-     * the audio framework is routing to is one global fact, and whether a card may
-     * offer a slider is that fact AND the card's own state. Only the screen holds
-     * both, so no caller can pair a card with the wrong routing.
+     * Only for [DeviceState.NoControl] cards that are the active output. A merely
+     * [DeviceState.Unavailable] device may have its own volume commands; a driven device
+     * uses its own; a device that is not the output would have its slider move someone
+     * else's level.
      *
-     * **The condition is [DeviceState.NoControl] AND the audio is going here, and
-     * both halves matter.** A merely-[DeviceState.Unavailable] device is one that
-     * failed an attempt; it may well have its own volume commands, so a media slider on
-     * it is the wrong control offered on a guess. A device with a driver has its own
-     * volume commands and should use them. A device that is not the active output would
-     * have its slider move a level belonging to something else, which is the same class
-     * of bug as a one-tap tile changing the ANC of the pair that is not in your ears.
-     *
-     * ✅ Measured on a NewPie 32: `dumpsys audio` reports
-     * `mAvrcpAbsVolSupported: true`, and its own volume buttons walk the phone's
-     * AVRCP volume `2 → 25` and back. Absolute volume means the two numbers are one
-     * number, in both directions — which is why this is a control and not a guess.
+     * Checked on a NewPie 32: absolute volume (`mAvrcpAbsVolSupported: true`), and its
+     * buttons move the phone's AVRCP volume `2 -> 25` and back.
      */
     fun ownsMediaVolume(card: DeviceCard): Boolean =
         card.address == activeAddress && card.state is DeviceState.NoControl
 
-    /** Replace one card by address, leaving the rest and the order alone. */
+    /** Replaces one card by address, keeping the rest and the order. */
     fun with(address: String, state: DeviceState): Screen =
         copy(cards = cards.map { if (it.address == address) it.copy(state = state) else it })
 
-    /** Put the device's question on its card, or clear it with null. */
+    /** Puts the device's question on its card, or clears it with null. */
     fun asking(address: String, question: String?): Screen =
         copy(cards = cards.map { if (it.address == address) it.copy(asking = question) else it })
 
     /**
-     * Attach what a device reported when asked for its settings.
-     *
-     * ⚠ **Only touches a card that is [DeviceState.Ready], and silently leaves the
-     * rest.** A settings read takes seconds, and in that time its device can go — at
-     * which point the card is already `Unavailable` and writing settings onto it
-     * would resurrect a dead one with a full set of controls.
+     * Attaches a device's settings, only to a [DeviceState.Ready] card: the read takes
+     * seconds, and the device may have gone meanwhile.
      */
     fun withSettings(address: String, settings: Settings): Screen =
         copy(
@@ -280,32 +195,17 @@ data class Screen(
                 },
         )
 
-    /**
-     * Take the name the device itself reports.
-     *
-     * ⚠ Kept out of [with] deliberately: the name arrives once, from a different
-     * read than the mode, and folding it into every state update would mean every
-     * caller had to carry a name it does not have.
-     */
+    /** Takes the name the device reports. Separate from [with]: it comes from a different read. */
     fun renamed(address: String, name: String): Screen =
         copy(cards = cards.map { if (it.address == address) it.copy(name = name) else it })
 
     /**
-     * Bring the list in line with what is [present] now, **keeping what is known**.
+     * Brings the list in line with [present], keeping what is known: existing addresses
+     * keep their cards, new ones arrive [DeviceState.Idle], gone ones are dropped.
      *
-     * ⚠ Not a rebuild. Headphones come and go while the app is open, and rebuilding
-     * would throw away every card's state — the mode read, the name the device
-     * reported, the note explaining why one of them cannot confirm — and then open
-     * every session again to learn it back. So: an address already on screen keeps
-     * its card untouched, a new one arrives [DeviceState.Idle], and one that has
-     * gone is dropped.
-     *
-     * @param present address to bonded name, in the order to draw them.
-     * @param whenEmpty what to say if [present] is empty — asked for up front so
-     *   that the caller, which is the only thing that knows whether the radio is
-     *   off or the room is simply quiet, cannot decline to answer.
-     * @param active where the audio is going now — see [activeAddress]. Passed in
-     *   rather than kept, because a refresh runs precisely when it can have moved.
+     * @param present address to bonded name, in drawing order.
+     * @param whenEmpty what to say if [present] is empty; only the caller knows why.
+     * @param active where the audio goes now ([activeAddress]).
      */
     fun reconciled(
         present: List<Pair<String, String>>,
@@ -338,19 +238,18 @@ data class Note(
 )
 
 /**
- * Why a card has no mode to show. A read that did not answer is a thing to retry, and a
- * device without noise cancelling is a fact to accept; one sentence for both teaches the
- * reader to ignore both.
+ * Why a card has no mode to show: a read that did not answer (retry) or a device
+ * without noise cancelling (accept).
  */
 enum class NoMode {
-    /** There is a read and it did not answer. Transient; retrying is the move. */
+    /** A read exists and did not answer. Transient; retry. */
     UNANSWERED,
 
-    /** The device has no noise cancelling: nothing to read and nothing to set. */
+    /** The device has no noise cancelling. */
     NO_MODES,
 }
 
-/** Which of [NoMode] applies, or null when there is a mode and nothing to explain. */
+/** Which [NoMode] applies, or null when there is a mode. */
 fun noMode(driver: Driver, mode: AncMode?): NoMode? =
     when {
         mode != null -> null
@@ -359,17 +258,11 @@ fun noMode(driver: Driver, mode: AncMode?): NoMode? =
     }
 
 /**
- * What to say after a write, or **null when there is nothing to say**.
+ * What to say after a write, or null when nothing needs saying. A confirmed write
+ * needs no note (the selected chip shows it). `Unverifiable` never reads as success:
+ * it is the JLab's normal case, where a nonexistent mode draws the same reply.
  *
- * ⚠ Two rules, and the first was got wrong on the first render: a *confirmed*
- * write needs no note at all — the selected control already says which mode is on,
- * so a line repeating it is noise that trains the eye to skip the line that
- * matters. And ⚠ `Unverifiable` must never read as success: it is the JLab's
- * normal case, whose reply looks identical for a mode that does not exist, so a
- * silent success there would launder exactly the uncertainty this type carries.
- *
- * [label] is passed in so the vendors' words ("Noise cancelling") stay in the UI
- * and out of here, while the *decision* of whether to speak stays testable.
+ * [label] supplies the vendors' words, which stay in the UI.
  */
 fun Confirmation<AncMode>.note(requested: AncMode, label: (AncMode) -> String): Note? =
     when (this) {
@@ -386,7 +279,7 @@ fun Confirmation<AncMode>.note(requested: AncMode, label: (AncMode) -> String): 
         }
     }
 
-/** The mode to show after a set, which is only known when it was confirmed. */
+/** The mode to show after a set; known only when confirmed. */
 fun Confirmation<AncMode>.resulting(requested: AncMode): AncMode? =
     when (this) {
         is Confirmation.Confirmed -> requested
@@ -395,14 +288,8 @@ fun Confirmation<AncMode>.resulting(requested: AncMode): AncMode? =
     }
 
 /**
- * What to say about a gesture write.
- *
- * ⚠ **A refusal that restored cleanly is a CAUTION, not a PROBLEM.** Nothing is broken —
- * the device declined an action and the button still does what it did. Colouring that the
- * same as a lost binding would train the owner to ignore the one message here that means
- * something is actually wrong.
- *
- * [describe] renders an action, and stays in `:app` with the rest of the words.
+ * What to say about a gesture write. A refusal that was restored is a CAUTION, not a
+ * PROBLEM: the button still does what it did. [describe] renders an action.
  */
 fun GestureWrite.note(describe: (GestureAction) -> String): Note? =
     when (this) {
@@ -432,14 +319,9 @@ fun GestureWrite.note(describe: (GestureAction) -> String): Note? =
     }
 
 /**
- * The same rule as [note], for a setting that is not a mode.
- *
- * Separate from [note] rather than made generic over it, because the *wording*
- * differs where it matters: a contradicted ANC write means the headphones are in a
- * mode you did not ask for, and a contradicted settings write on these devices means
- * the device refused outright — what [Writability.Refused] records.
- *
- * [describe] renders the value, and stays in `:app` with the rest of the words.
+ * [note] for a setting that is not a mode. Separate because the wording differs: a
+ * contradicted settings write means the device refused ([Writability.Refused]).
+ * [describe] renders the value.
  */
 fun <T> Confirmation<T>.settingNote(describe: (T) -> String): Note? =
     when (this) {

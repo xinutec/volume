@@ -6,13 +6,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * The JBL gesture map — read, written and confirmed by ear.
- *
- * Every frame here is off the wire except where a test says it is synthetic and why.
- */
+/** The JBL gesture map. Frames are from the wire except where a test says synthetic. */
 class JblGesturesTest {
-    /** The map as the M2 shipped, unchanged across every read this repo has taken. */
+    /** The map as the M2 shipped, unchanged across every read. */
     private val asShipped = "aa771102060b070408000c0009000a000b000e00"
 
     @Test
@@ -28,7 +24,7 @@ class JblGesturesTest {
     @Test
     fun `the frames are the ones the vendor app builds`() {
         assertEquals("aa770201ff", hex(JblGestures.get().bytes))
-        // What was actually sent, and what restored it.
+        // What was sent, and what restored it.
         assertEquals(
             "aa7703000605",
             hex(JblGestures.set(Gesture.LEFT_TAP, GestureAction.NEXT_TRACK).bytes),
@@ -40,11 +36,8 @@ class JblGesturesTest {
     }
 
     /**
-     * ⚠ **The reply to a write says what the device DID, which is not what was asked.**
-     *
-     * Both frames below are real. The first is `06 → 0b` taken; the second is `06 → 07`
-     * refused, and the device answered `00` — clearing the binding rather than
-     * rejecting the frame.
+     * The reply to a write says what the device did. Both real: `06 -> 0b` taken; `06 -> 07`
+     * refused, answered `00`, clearing the binding.
      */
     @Test
     fun `a refused write reports NONE, not the action asked for`() {
@@ -65,12 +58,8 @@ class JblGesturesTest {
     }
 
     /**
-     * The map the vendor app's own Touch Panel bundle wrote, read back at 23:23.
-     *
-     * ⚠ **`a1` is in no SDK array**, and a decoder built only from `values_Action`
-     * drops this row — showing seven bindings for a device reporting eight. The value
-     * is the vendor's own: `product_gesture_config.json` calls it
-     * `activateNativeVoiceAssistant`.
+     * The map the vendor app's Touch Panel bundle wrote, read at 23:23. `a1` is in no SDK
+     * array; `product_gesture_config.json` calls it `activateNativeVoiceAssistant`.
      */
     @Test
     fun `the vendor bundle's four right-cup bindings all decode`() {
@@ -83,13 +72,9 @@ class JblGesturesTest {
     }
 
     /**
-     * ⚠ **THREE actions are volume and the offer must derive that, not list it.**
-     *
-     * `56` VOLUME_CONTROL is the one a hand-kept list misses: it is nowhere near
-     * `01`/`02`, and it only appeared when the SDK's `values_Action` array was read
-     * instead of counted from the enum's ordinals. This test is the guard on the whole
-     * hearing rule for gestures — if it ever passes with a volume action offerable,
-     * a UI can bind a button to the volume.
+     * Three actions are volume, derived not listed, including `56` VOLUME_CONTROL (found only
+     * in the SDK's `values_Action` array). If this passes with a volume action offerable, a
+     * UI could bind a button to the volume.
      */
     @Test
     fun `no volume action is ever offerable`() {
@@ -101,25 +86,19 @@ class JblGesturesTest {
         assertEquals(0x56.toByte(), GestureAction.VOLUME_CONTROL.wire)
     }
 
-    /**
-     * ⚠ The wire values past `0x0d` are NOT the enum ordinals, and this file's docs
-     * published two different wrong tails before the array settled it.
-     */
+    /** Wire values past `0x0d` are not the enum ordinals. */
     @Test
     fun `the assistant actions sit where the SDK array puts them`() {
         assertEquals(0x60.toByte(), GestureAction.CANCEL_ASSISTANT.wire)
         assertEquals(0x5f.toByte(), GestureAction.TALK_TO_ASSISTANT.wire)
         assertEquals(0x54.toByte(), GestureAction.LED_STATUS.wire)
-        // ⚠ And the one the DEVICE actually used, which the array does not contain.
+        // And the value the device used, which the array does not contain.
         assertEquals(0xa1.toByte(), GestureAction.ACTIVATE_ASSISTANT.wire)
     }
 
     /**
-     * ⚠ A frame for another command must not decode as a gesture map.
-     *
-     * `aa 9f 11 02 …` is synthetic — Smart Talk's command with this command's length
-     * and operator, and a payload of bytes that ARE valid gesture/action pairs. Only
-     * the command check can refuse it, and with that check removed it reads as a map.
+     * A frame for another command is not a gesture map. Synthetic: Smart Talk's command with
+     * this command's length and operator and valid pairs, so only the command check refuses it.
      */
     @Test
     fun `another command is not read as a gesture map`() {
@@ -128,18 +107,14 @@ class JblGesturesTest {
         assertNull(JblGestures.state(Hex.parse("aa771100060b070408000c0009000a000b000e00")))
     }
 
-    /**
-     * ⚠ An odd number of payload bytes means the frame is not what it claims, and the
-     * whole map is refused rather than the last pair being dropped — a map with a row
-     * invented or lost renders as a fact about the headphones.
-     */
+    /** An odd number of payload bytes refuses the whole map. */
     @Test
     fun `a truncated or odd frame is refused outright`() {
         assertNull(JblGestures.state(Hex.parse("aa77100206")))
         assertNull(JblGestures.state(Hex.parse("aa770402060b07")))
     }
 
-    /** Unknown pairs are dropped, not guessed — the rest of the map still stands. */
+    /** Unknown pairs are dropped; the rest of the map stands. */
     @Test
     fun `a pair nobody has seen is dropped rather than invented`() {
         // `1f` is not a gesture this device reports; `06 0b` beside it is.

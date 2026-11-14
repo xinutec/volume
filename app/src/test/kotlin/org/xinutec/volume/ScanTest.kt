@@ -6,12 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The sighting-merge rules, which are where the bug was.
- *
- * A BLE device is seen several times per scan, and the name arrives in a different
- * packet from the service data. Keeping the first sighting made the JBL — which
- * *was* advertising, under a name — print as "(no name)", and a whole round went
- * into "so it must use some other transport".
+ * How sightings of one device merge. A BLE device is seen several times per scan, and the
+ * name comes in a different packet from the service data; keeping only the first
+ * sighting showed the JBL as "(no name)".
  */
 class ScanTest {
     private val advertisement =
@@ -22,7 +19,7 @@ class ScanTest {
     @Test
     fun `a name in the scan response survives the merge`() {
         assertEquals("JBL TOUR ONE M2", (advertisement + scanResponse).name)
-        // And in the other order: which packet arrives first is not ours to choose.
+        // Either packet can arrive first.
         assertEquals("JBL TOUR ONE M2", (scanResponse + advertisement).name)
     }
 
@@ -32,7 +29,7 @@ class ScanTest {
         assertEquals("85 20 00", (advertisement + scanResponse).serviceData["fddf"])
     }
 
-    /** Weakest signal wins nothing: the merged rssi is the best evidence of range. */
+    /** The merged rssi is the strongest seen. */
     @Test
     fun `the merged rssi is the strongest seen`() {
         assertEquals(-53, (advertisement + scanResponse).rssi)
@@ -47,11 +44,7 @@ class ScanTest {
         assertFalse(merged.haystack().contains("bose"))
     }
 
-    /**
-     * The identifier is the merged whole, so a match on a field carried by only one
-     * of the two packets still finds the device. Before the merge, matching on the
-     * name found nothing while the device was plainly there.
-     */
+    /** Matching uses the merged sighting, so a field from only one packet still matches. */
     @Test
     fun `neither sighting alone is matchable on everything`() {
         assertFalse(advertisement.haystack().contains("jbl tour"))

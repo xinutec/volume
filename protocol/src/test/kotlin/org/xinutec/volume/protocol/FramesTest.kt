@@ -5,13 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * **The point of [Frames.describe] is to be READ before a frame is sent**, so the
- * thing under test is whether it says something a person can check against what they
- * meant. Every case here therefore asserts the WORDS, not that a call returned.
- *
- * **It must never invent a name it does not have.** Half of these pin the honest
- * fallback: an unknown command has to read as unknown, because "aa 42: set" is a
- * sentence somebody will trust.
+ * [Frames.describe] is read before a frame is sent, so these assert the words. Half pin
+ * the fallback: an unknown command must read as unknown.
  */
 class FramesTest {
     private fun bytes(hex: String) =
@@ -23,7 +18,7 @@ class FramesTest {
 
     @Test
     fun `a gesture write reads as the binding it makes`() {
-        // aa 77 03 <SET> <gesture> <action> — left button, twice -> TalkThru
+        // aa 77 03 <SET> <gesture> <action>: left button, double tap -> TalkThru.
         val g = Gesture.LEFT_DOUBLE_TAP.wire
         val a = GestureAction.entries.first { !it.volume && it != GestureAction.NONE }
         val hex = "aa 77 03 00 %02x %02x".format(g, a.wire)
@@ -73,11 +68,7 @@ class FramesTest {
         }
     }
 
-    /**
-     * ⚠ **The honest fallback is the important case.** A describe() that guesses is
-     * worse than none: it is read INSTEAD of the hex, so a wrong name sends the wrong
-     * frame with a confident label on it.
-     */
+    /** The unknown-command fallback: a guessed name would be trusted instead of the hex. */
     @Test
     fun `an unknown BES command is reported as unknown, not guessed`() {
         val said = Frames.describe(null, bytes("aa 42 01 01"), SonyTable.TABLE_1).lowercase()
@@ -101,14 +92,9 @@ class FramesTest {
     }
 
     /**
-     * ⚠ **A refusal you cannot read is half a warning.** `Frames.describe` prints before
-     * the verdict so a wrong frame is visible while it can still be stopped — so any
-     * command [Hazards] is prepared to refuse must have a NAME here. Driven against the
-     * phone, `aa 95` printed "unknown command" while being refused as a
-     * factory reset: the guard knew and the sentence above it did not.
-     *
-     * This does NOT weaken "an unknown command must read as unknown" — that rule is
-     * about commands nobody has established. These two are established and dangerous.
+     * Every command [Hazards] refuses has a name here, so the refusal is readable (`aa 95`
+     * once printed "unknown command" while refused as a factory reset). These are
+     * established, unlike the unknown commands above.
      */
     @Test
     fun `the commands the guard refuses are named, not printed as unknown`() {
@@ -118,9 +104,7 @@ class FramesTest {
         }
     }
 
-    /**
-     * The pair a slip lands between — they must not read alike.
-     */
+    /** The pair a slip lands between must not read alike. */
     @Test
     fun `factory reset and power off do not read the same`() {
         val reset = Frames.describe(null, bytes("aa 95 00"), SonyTable.TABLE_1)
@@ -130,13 +114,8 @@ class FramesTest {
     }
 
     /**
-     * ⚠ **A WRITE MUST NOT BE DESCRIBED AS A READ.** This sentence is printed before every
-     * send so a wrong frame is visible while it can still be stopped — describing a write
-     * as a read is the one error that makes it worse than printing nothing.
-     *
-     * BES getters and setters are the SAME SHAPE: `JblAutoPlay.get()` is
-     * `aa 21 01 38` and `set(true)` is `aa 35 01 01` — both four bytes with `01` at
-     * index 2. So shape cannot decide it and the command byte must.
+     * A write is never described as a read: `JblAutoPlay.get()` (`aa 21 01 38`) and
+     * `set(true)` (`aa 35 01 01`) have the same shape, so the command byte decides.
      */
     @Test
     fun `a BES write is not called a read`() {
@@ -148,10 +127,7 @@ class FramesTest {
         )
     }
 
-    /**
-     * The other half — a genuine getter must still say so, or the rule above is satisfied
-     * by a decoder that never identifies anything.
-     */
+    /** A real getter still says so, or the rule above passes trivially. */
     @Test
     fun `a BES status get is still called a read`() {
         val read = Frames.describe(null, JblAutoPlay.get().bytes, SonyTable.TABLE_1)
@@ -165,10 +141,8 @@ class FramesTest {
     private fun hexOf(b: ByteArray) = b.joinToString(" ") { "%02x".format(it) }
 
     /**
-     * ⚠ **THE FAIL-CLOSED HALF, and the reason this classifier exists.** `reads` gates the
-     * dry-run, so anything it cannot place must come back false. `06 01 00` is the
-     * frame the QC45 re-framed into a SET nobody typed; a classifier that guessed would have
-     * sent it.
+     * Fail closed: `reads` gates the dry-run, so anything it cannot place is false (`06 01 00`
+     * is the frame the QC45 re-framed into a SET).
      */
     @Test
     fun `a frame that cannot be placed is not treated as a read`() {
@@ -179,11 +153,7 @@ class FramesTest {
         assertEquals(false, Frames.reads(null, ByteArray(0)))
     }
 
-    /**
-     * ⚠ **And the half that stops it being a wall.** A classifier that returned false for
-     * everything would satisfy every test above and make the probe useless — these are the
-     * reads this app and its docs send constantly.
-     */
+    /** And the reads this app sends are recognised, so the probe stays usable. */
     @Test
     fun `the ordinary reads are still recognised as reads`() {
         assertEquals(true, Frames.reads(Channels.SPP, bytes("01 06 01 00")))
@@ -193,26 +163,17 @@ class FramesTest {
     }
 
     /**
-     * ⚠ **BES DIRECTION IS ONLY PARTLY DECIDABLE, AND THIS PINS THE PART THAT IS NOT.**
-     * `JblGestures.get()` is a genuine read that [Frames.reads] returns FALSE for, so it
-     * costs an `--apply`. That is deliberate: its shape is `aa 77 02 <GET> <arg>`, where
-     * the sub-command at index 3 says GET — but that byte has **no consistent meaning
-     * across drivers**. `JblGestures` uses `GET = 01, SET = 00`; another driver in
-     * `JblSettings` uses `GET = 00, SET = 01`, exactly inverted; a third uses `81`/`82`.
-     *
-     * So a generic index-3 rule would call a WRITE a read for half the drivers, which is
-     * the precise bug this classifier exists to avoid. Fail closed instead: a missed read
-     * costs one flag, a missed write costs the device.
+     * `JblGestures.get()` is a read that [Frames.reads] returns false for, deliberately: the
+     * sub-command byte at index 3 means different things per command (`JblGestures` GET `01`
+     * / SET `00`, another the inverse, a third `81`/`82`), so no generic rule is safe. A
+     * missed read costs one flag.
      */
     @Test
     fun `a getter whose direction is not generically decidable is not guessed at`() {
         assertEquals(false, Frames.reads(null, JblGestures.get().bytes))
     }
 
-    /**
-     * ⚠ A BMAP write must not slip through as a read. `02` SET_GET writes before it reads
-     * and `05` START opens a transaction — neither is safe to send unasked.
-     */
+    /** BMAP `02` SET_GET and `05` START are not reads. */
     @Test
     fun `a BMAP set, set-get or start is not a read`() {
         assertEquals(false, Frames.reads(Channels.SPP, bytes("01 03 00 01 21")))

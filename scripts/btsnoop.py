@@ -1,33 +1,21 @@
 #!/usr/bin/env python3
 """Decode a phone's `btsnoop_hci.log` into the vendor frames this repo cares about.
 
-⚠ **This exists because `tshark` is not on this Mac and cannot be relied on.** On
-2026-08-26 the documented `mergecap`/`tshark` route in `docs/captures.md` was
-unavailable — no binary in the store, and `nix shell nixpkgs#wireshark-cli` blocked
-behind a store GC freeing 43 GB. A capture is minutes of somebody's attention and the
-window does not come back, so the decode must not depend on a tool that may be absent
-when the log finally lands.
+Independent of `tshark`, which is not always available here, and free of its dissector
+trap: tshark labels an RFCOMM channel only if it saw the channel set up, so the field is
+`data.data` or `btspp.data` depending on when capture started. This reads the frames
+straight from the ACL stream.
 
-It also removes the dissector trap the same page records: tshark claims an RFCOMM
-channel only if it *witnessed the channel being set up*, so the field is `data.data`
-or `btspp.data` **in the same log** depending on when capture started. Reading the
-frames straight out of the ACL stream has no such state.
-
-    scripts/btsnoop.py <btsnoop-file> [more…] [--mac AA:BB:…] [--block 1f] [--all]
+    scripts/btsnoop.py <btsnoop-file> [more...] [--mac AA:BB:...] [--block 1f] [--all]
     scripts/btsnoop.py <btsnoop-file> --channels     which device said what, and where
-    scripts/btsnoop.py <btsnoop-file> --att --all    GATT, which is where the JBL talks
+    scripts/btsnoop.py <btsnoop-file> --att --all    GATT, where the JBL talks
 
-⚠ **RFCOMM is not the whole log, and a GATT device reads as SILENT without `--att`.**
-The Bose pair speaks BMAP over RFCOMM; the JBL speaks BES over GATT and puts only HFP
-on RFCOMM. On 2026-08-29 a Personi-Fi capture showed zero RFCOMM payloads and no
-`aa`-prefixed frame for the JBL — which by the rule below reads as "nothing was sent" —
-while the same log held 7922 ATT packets carrying 1930 BES frames.
+RFCOMM is not the whole log: the Bose models speak BMAP over RFCOMM, while the JBL speaks
+BES over GATT and has only HFP on RFCOMM, so a JBL capture looks empty without `--att`.
 
-Frames are matched by SHAPE — `<block> <fn> <operator> <len>` with the length
-agreeing with what follows — so a payload that merely contains a plausible byte pair
-is not reported. ⚠ **Shape is not proof**: `--all` prints every RFCOMM payload, which
-is what to reach for when an expected frame does not appear, since "not found" here
-means "did not match", never "was not sent".
+Frames are matched by shape (`<block> <fn> <operator> <len>`, the length agreeing with
+what follows). Shape is not proof, and "not found" means "did not match", not "not sent";
+`--all` prints every payload.
 """
 
 from __future__ import annotations
@@ -40,18 +28,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# btsnoop timestamps count microseconds from 0000-01-01, which is 0x00dcddb30f2f8000
-# microseconds before the Unix epoch.
+# btsnoop timestamps count microseconds from 0000-01-01, 0x00dcddb30f2f8000 before the
+# Unix epoch.
 EPOCH_OFFSET_US = 0x00DCDDB30F2F8000
 
 H4_ACL = 0x02
 
-# ATT's L2CAP channel is fixed at 0x0004, which is what makes GATT traffic findable
-# without tracking channel allocation the way RFCOMM needs.
+# ATT's L2CAP channel is fixed at 0x0004, so GATT traffic needs no channel tracking.
 ATT_CID = 0x0004
 
-# The ATT opcodes that carry a value worth reading. A vendor frame travels as the
-# value of a write or a notification; the rest of ATT is discovery and bookkeeping.
+# The ATT opcodes that carry a value: vendor frames travel as write or notification
+# values.
 ATT_VALUE_OPS = {
     0x0B: "ReadRsp",
     0x12: "WriteReq",
@@ -61,15 +48,15 @@ ATT_VALUE_OPS = {
 }
 H4_EVT = 0x04
 
-# LE links announce themselves through the LE Meta event rather than the BR/EDR
-# Connection Complete, with the address in the same place in both subevents.
+# LE links are announced by the LE Meta event, with the address in the same place as in
+# BR/EDR Connection Complete.
 EVT_LE_META = 0x3E
 LE_CONNECTION_COMPLETE = 0x01
 LE_ENHANCED_CONNECTION_COMPLETE = 0x0A
 EVT_CONNECTION_COMPLETE = 0x03
 
-# The operators, from `docs/bose-read-surface.md`. A frame whose operator is outside
-# this set is not a BMAP frame however well the length agrees.
+# The operators, from `docs/bose-read-surface.md`; a frame with another operator is not
+# BMAP.
 OPERATORS = {
     0x00: "SET",
     0x01: "GET",
@@ -81,9 +68,8 @@ OPERATORS = {
     0x07: "PROCESSING",
 }
 
-# ⚠ The QC45's own list, from `00 02` on 2026-08-26. Restricting to it is what keeps
-# audio payload from decoding as frames: an arbitrary byte pair passes the shape test
-# often enough to bury the real traffic.
+# The QC45's block list (from `00 02`). Restricting to it keeps audio payload from
+# decoding as frames.
 BOSE_BLOCKS = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
                0x12, 0x13, 0x16, 0x17, 0x19, 0x1A, 0x1F}
 
@@ -115,14 +101,13 @@ def read_records(path: Path) -> list[tuple[datetime, bool, bytes]]:
         i += 24
         data = raw[i:i + incl]
         if len(data) < incl:
-            # ⚠ A truncated tail is NORMAL: the log flushes lazily, so the last
-            # record is routinely half-written. Stopping is right; complaining is not.
+                        # A truncated last record is normal: the log is flushed lazily.
             break
         i += incl
         when = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
             microseconds=ts - EPOCH_OFFSET_US
         )
-        # Bit 0 set means the packet came FROM the controller, i.e. from the device.
+                # Bit 0 set: the packet came from the controller, i.e. the device.
         out.append((when, not (flags & 1), data))
     return out
 
@@ -132,24 +117,10 @@ def handle_addresses(
 ) -> list[tuple[datetime, int, str]]:
     """Every connection event, in order: when a handle started meaning an address.
 
-    ⚠ **Without this every device in the log looks like one stream.** This phone is
-    bonded to thirteen things and routinely holds several at once, so a capture of
-    "the headphones" also contains a watch and a laptop. Frames from the wrong device
-    decode perfectly and mean nothing.
-
-    ⚠⚠ **A handle is REUSED after a disconnect, so this CANNOT be one flat map.** The
-    first version built `{handle: address}` over the whole file and applied it
-    everywhere, which silently relabels earlier traffic with whoever held the handle
-    LAST. On 2026-08-26 that made a QC35 exchange look like a QC45 one and nearly put
-    "the vendor app wrote to your QC45" into the record — caught only because the
-    payload was five bytes where that device answers seven. **The tell was the data
-    disagreeing with the label, which is not a check that always exists.**
-
-    ⚠ **LE links are announced by a DIFFERENT event, and missing it makes `--mac`
-    silently match nothing.** A GATT device connects through the LE Meta event, not
-    `EVT_CONNECTION_COMPLETE`; on 2026-08-29 that made `--att --mac <jbl>` print
-    "0 lines shown" over a log holding thousands of its frames — an empty answer that
-    reads exactly like the device having been quiet.
+        Needed to tell devices apart: the phone talks to several at once. A handle is reused
+        after a disconnect, so this is a timeline, not one map (a flat map once labelled a
+        QC35 exchange as the QC45's). LE links are announced by the LE Meta event, not
+        `EVT_CONNECTION_COMPLETE`; without it `--mac` matches nothing for a GATT device.
     """
     out: list[tuple[datetime, int, str]] = []
     for when, _sent, data in records:
@@ -163,18 +134,16 @@ def handle_addresses(
         elif data[1] == EVT_LE_META and len(data) > 3 and data[3] in (
             LE_CONNECTION_COMPLETE, LE_ENHANCED_CONNECTION_COMPLETE,
         ):
-            # evt(1) code(1) plen(1) subevent(1) status(1) handle(2) role(1)
-            # peer_address_TYPE(1) peer_address(6) — ⚠ the type byte is easy to skip,
-            # and skipping it shifts every address one byte: the JBL's
-            # 70:4C:60:EC:2B:29 came out as 4C:60:EC:2B:29:01, which still LOOKS like
-            # a MAC and matches nothing.
+                        # evt(1) code(1) plen(1) subevent(1) status(1) handle(2) role(1)
+                        # peer_address_type(1) peer_address(6). Skipping the type byte shifts the
+                        # address by one byte.
             if len(data) < 15 or data[4] != 0x00:
                 continue
             handle = struct.unpack_from("<H", data, 5)[0] & 0x0FFF
             addr = data[9:15]
         else:
             continue
-        # The address is little-endian on the wire and written the other way round.
+                # Little-endian on the wire; written the other way round.
         out.append((when, handle, ":".join(f"{b:02X}" for b in reversed(addr))))
     return out
 
@@ -182,11 +151,10 @@ def handle_addresses(
 def address_at(
     events: list[tuple[datetime, int, str]], handle: int, when: datetime
 ) -> str | None:
-    """Which address [handle] meant at [when] — the latest event at or before it.
+    """Which address [handle] meant at [when]: the latest event at or before it.
 
-    ⚠ Returns None for traffic BEFORE any connection event for that handle. A log that
-    starts mid-connection has nothing to learn from, and guessing forward from a later
-    event is the mislabelling this replaced.
+        None for traffic before any connection event for that handle (a log that starts
+        mid-connection); a later event is not used.
     """
     best: str | None = None
     for at, h, addr in events:
@@ -198,16 +166,11 @@ def address_at(
 def _l2cap_pdus(
     records: list[tuple[datetime, bool, bytes]],
 ) -> Iterator[tuple[datetime, bool, int, int, bytes]]:
-    """Reassemble ACL fragments into whole L2CAP PDUs, with the channel they came on.
+    """Reassemble ACL fragments into whole L2CAP PDUs, with their channel.
 
-    ⚠ **Reassembly is not optional.** Bose batches its replies — eight frames in one
-    write — and a batch crosses the ACL fragment boundary routinely. Reading only the
-    first fragment silently truncates the interesting reply, which is the failure this
-    repo already met once as "the device answered a short frame".
-
-    Yields `(when, sent, handle, cid, pdu)`. The CID is what separates GATT from
-    RFCOMM, and it used to be discarded here — which is why every JBL capture looked
-    empty until 2026-08-29 (see [att_payloads]).
+        Bose batches replies (eight frames in one write) across fragment boundaries, so the
+        first fragment alone truncates them. Yields `(when, sent, handle, cid, pdu)`; the CID
+        separates GATT from RFCOMM.
     """
     pending: dict[int, tuple[datetime, bool, bytearray, int, int]] = {}
     for when, sent, data in records:
@@ -243,35 +206,21 @@ def rfcomm_payloads(records: list[tuple[datetime, bool, bytes]]) -> list[Payload
     for when, sent, handle, _cid, pdu in _l2cap_pdus(records):
         frame = _rfcomm_information(pdu)
         if frame:
-            # ⚠ **The DLCI is what separates the protocols**, and it has to be
-            # reported rather than assumed. A phone talking to one pair of headphones
-            # runs several RFCOMM channels at once: on 2026-08-26 this log carried
-            # Bose's BMAP alongside a protobuf stream whose bytes pass the BMAP shape
-            # test by luck, and both would otherwise print as "frames".
+                        # The DLCI separates protocols: one phone-headphone link runs several RFCOMM
+                        # channels, and some carry bytes that pass the BMAP shape test by chance.
             out.append(Payload(when=when, sent=sent, handle=handle,
                                dlci=pdu[0] >> 3, data=frame))
     return out
 
 
 def att_payloads(records: list[tuple[datetime, bool, bytes]]) -> list[Payload]:
-    """Attribute values carried over GATT, which is where the JBL talks.
+    """Attribute values carried over GATT, where the JBL talks.
 
-    ⚠ **This exists because a GATT device's capture reads as EMPTY otherwise.** On
-    2026-08-29 a Personi-Fi capture showed 0 RFCOMM payloads for the JBL and no
-    `aa`-prefixed frame anywhere, which by this file's own rule — an empty window is
-    evidence — says nothing was sent. 7922 ATT packets in the same log say otherwise.
-    The vendor app drives that model over GATT, and RFCOMM carried only HFP.
+        `dlci` on the returned [Payload] holds the ATT attribute handle (printed `a<hex>`).
 
-    `dlci` on the returned [Payload] holds the ATT **attribute handle**, not a DLCI;
-    it is the nearest equivalent, and the caller prints it as `a<hex>` rather than `d<n>`.
-
-    ⚠ **`--mac` is unreliable here, and quietly so: an LE address ROTATES.** The JBL
-    answered on 70:4C:60:EC:2B:29 for nine minutes of this capture and on other
-    addresses either side, so filtering the whole log by one of them returns a
-    fraction of its traffic and looks like a complete answer. Its BR/EDR address
-    (28:6F:40:8A:D3:E4) matches NOTHING over ATT — different address space. Prefer
-    filtering by what the frames say: JBL BES frames start `aa`, so
-    `--att --all | grep "aa a1"` beats a MAC that expires.
+        `--mac` is unreliable here: an LE address rotates, so one address gives a fraction of
+        the traffic, and the BR/EDR address matches nothing over ATT. Filter on the frames
+        instead: JBL BES frames start `aa` (`--att --all | grep "aa a1"`).
     """
     out: list[Payload] = []
     for when, sent, handle, cid, pdu in _l2cap_pdus(records):
@@ -290,8 +239,7 @@ def _rfcomm_information(pdu: bytes) -> bytes:
     if len(pdu) < 4:
         return b""
     control = pdu[1]
-    # UIH is 0xEF with the poll/final bit optionally set; anything else is link
-    # management (SABM, UA, DISC) and carries nothing this repo reads.
+        # UIH is 0xEF, optionally with the poll/final bit; anything else is link management.
     if control & ~0x10 != 0xEF:
         return b""
     if pdu[2] & 1:
@@ -300,20 +248,18 @@ def _rfcomm_information(pdu: bytes) -> bytes:
     else:
         length = (pdu[2] >> 1) | (pdu[3] << 7)
         i = 4
-    # ⚠ With credit-based flow control the credit octet sits between the length and
-    # the data and is NOT counted in the length. Taking `length` bytes from the wrong
-    # offset shifts every byte by one, which decodes as a valid-looking frame.
+        # With credit-based flow control a credit octet sits between the length and the data
+        # and is not counted in the length.
     if control & 0x10:
         i += 1
     return pdu[i:i + length]
 
 
 def bmap_frames(data: bytes, blocks: set[int]) -> list[bytes] | None:
-    """Split a payload into BMAP frames, or None if it is not BMAP at all.
+    """Split a payload into BMAP frames, or None if it is not BMAP.
 
-    ⚠ Returns None rather than a partial list: a payload that *starts* like BMAP and
-    then stops agreeing is far more likely to be something else than to be a damaged
-    frame, and reporting the prefix would invent traffic.
+        None rather than a partial list: a payload that starts like BMAP and then stops
+        agreeing is more likely something else than a damaged frame.
     """
     out: list[bytes] = []
     i = 0
@@ -367,13 +313,9 @@ def main() -> int:
     transport = "ATT" if args.att else "RFCOMM"
     payloads = att_payloads(records) if args.att else rfcomm_payloads(records)
     if not payloads:
-        # ⚠ An empty result is EVIDENCE, and saying so is the whole point — see
-        # `docs/captures.md`: no ACL means nothing was sent, not that this missed it.
-        #
-        # ⚠⚠ **But only for the transport you asked about.** A GATT device is silent
-        # on RFCOMM by construction, so "no RFCOMM payloads" about a JBL is a fact
-        # about this flag, not about the device. Say which was read, and say what to
-        # try next, or the empty answer gets quoted as "nothing was sent".
+                # An empty result means nothing was sent (`docs/captures.md`), but only on the
+                # transport read: a GATT device is silent on RFCOMM, so say which was read and
+                # what to try next.
         other = "--att" if not args.att else "without --att"
         print(f"{len(records)} HCI packets, NO {transport} payloads at all. "
               f"If the device talks GATT, try {other}.", file=sys.stderr)

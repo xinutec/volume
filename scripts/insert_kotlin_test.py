@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Self-test for `insert_kotlin.py`'s idea of what a declaration carries.
-
-⚠ **Every case here is one the tool got wrong in real use, or one it got right
-and must keep getting right.** The annotation cases are 2026-09-12: two inserts
-in one session landed between an existing `@Test` and its function, because the
-walk knew about comments and nothing else. The tool's own header says it exists
-to stop exactly that, which is why it now has a test rather than a promise.
+"""Self-test for `insert_kotlin.py`'s idea of what a declaration carries. Each case is one
+the tool once got wrong, or must keep getting right (the annotation cases: inserts that
+landed between `@Test` and its function).
 """
 
 from __future__ import annotations

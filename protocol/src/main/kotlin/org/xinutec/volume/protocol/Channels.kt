@@ -2,90 +2,72 @@ package org.xinutec.volume.protocol
 
 /**
  * Which control channel to open on a bonded device, and which protocol it speaks.
+ * Every mapping was tested against the real device (`docs/protocols.md`); firmware can
+ * change what a device advertises.
  *
- * Everything here was driven against the real headphones — each
- * mapping below has had a command sent to it and an answer come back. See
- * `docs/protocols.md` for the bytes. **Re-measure before trusting it**; a firmware
- * update can change what a device advertises.
+ * Which vendor a device is and which channel to open are separate questions:
  *
- * **"Which vendor is this?" and "which channel do I open?" have DIFFERENT
- * answers, and conflating them is what cost the most time here.** Two independent
- * traps, in opposite directions:
+ *  - The QC45 advertises `9b26d8c0-...`, which looks like a control channel; it only
+ *    identifies the device. The protocol is on plain SPP.
+ *  - `df21fe2c-...` is on both the JBL and the JLab and answers a protocol, but it is
+ *    Google's, and not a control channel ([FAST_PAIR]).
  *
- *  - The QC45 advertises `9b26d8c0-…`, which looks exactly like a vendor control
- *    channel. **It is not the one the Bose app uses** — the protocol is on plain
- *    SPP. So `9b26d8c0` identifies the device and must NOT be opened.
- *  - `df21fe2c-…` is on the JBL *and* the JLab and answers a documented protocol —
- *    but it is not either vendor's, and it is **not a control channel at all**. See
- *    [FAST_PAIR].
- *
- * So [Detection] carries a vendor, a channel, and a protocol as three separate
- * things, and [SHARED] governs only the first.
+ * So [Detection] carries vendor, channel and protocol separately, and [SHARED] only
+ * affects the vendor.
  */
 object Channels {
     /** Identifies the Sony, and is also its channel. */
     const val SONY = "96cc203e-5068-46ad-b32d-e316f5e069ba"
 
-    /** Identifies a Bose QC45. ⚠ NOT its channel — Bose speaks on [SPP]. */
+    /** Identifies a Bose QC45. Not its channel: Bose speaks on [SPP]. */
     const val BOSE_MUSIC = "9b26d8c0-a8ed-440b-95b0-c4714a518bcc"
 
     /** The Bose channel, for both the QC45 and the QC35 (RFCOMM channel 8). */
     const val SPP = "00001101-0000-1000-8000-00805f9b34fb"
 
     /**
-     * **Google Fast Pair Message Stream**, which the JBL and the JLab both implement
-     * because both are Fast Pair certified. Not JBL's, not JLab's, not Harman's:
-     * `[message group][message code][length: 2 BE][payload]`.
+     * Google Fast Pair Message Stream, present on the JBL and JLab because both are Fast
+     * Pair certified: `[message group][message code][length: 2 BE][payload]`.
      *
-     * ⚠ **It is a device-state channel, not a control channel.** It carries model
-     * ID, battery and firmware — no ANC, no EQ. Vendor control lives elsewhere and
-     * is not yet spoken; `docs/protocols.md` has the evidence and what is left.
-     *
-     * Identified from the payload shapes, not from a spec handshake: 3-byte model
-     * ID, 8-byte session nonce, battery as one value (over-ear) or three (earbuds),
-     * and `ff 01 <len> <group><code>` acknowledgements.
+     * Device state only (model ID, battery, firmware), no ANC or EQ. Identified from
+     * payload shapes: 3-byte model ID, 8-byte session nonce, battery as one value
+     * (over-ear) or three (earbuds), `ff 01 <len> <group><code>` acks.
      */
     const val FAST_PAIR = "df21fe2c-2515-4fdb-8886-f12c4d67927c"
 
     /**
-     * BES chip OTA service — named in the JBL app's own `BesSdkConstants`, so this is
-     * a chipset record and not, as it first read, a JLab oddity. It opens and never
-     * answers because an OTA session is not a command session.
+     * The BES chip's OTA service (named in the JBL app's `BesSdkConstants`). Opens and
+     * never answers: it is not a command session.
      */
     const val BES_OTA = "66666666-6666-6666-6666-666666666666"
 
-    /** On the JLab, opens, never answers, and is not named in either vendor app. */
+    /** On the JLab: opens, never answers, named in neither vendor app. */
     const val JLAB_UNIDENTIFIED = "99999999-9999-9999-9999-999999999999"
 
     /**
-     * The BES command service, over **GATT** — this is where JBL control actually
-     * lives, and it is not RFCOMM at all. The UUID is ASCII: `65 78 63 65 6c …` is
-     * "excelpoint.com", BES's parent. Named `UUID_SERVICE_CMD_RXTX_UUID_00` and
-     * friends in the JBL app; confirmed against a snoop capture of it working.
-     *
-     * ⚠ Reached at the device's **LE** address, not the BR/EDR one the RFCOMM
-     * channels use, and that address rotates. See `docs/protocols.md`.
+     * The BES command service, over GATT: where JBL control lives. The UUID is ASCII for
+     * "excelpoint.com" (BES's parent); `UUID_SERVICE_CMD_RXTX_UUID_00` in the JBL app.
+     * Reached at the device's rotating LE address, not its BR/EDR one.
      */
     const val BES_GATT_SERVICE = "65786365-6c70-6f69-6e74-2e636f6d0000"
 
-    /** Notifications come out of here (`…0001`), and writes go into `…0002`. */
+    /** Notifications come from `...0001`; writes go to `...0002`. */
     const val BES_GATT_NOTIFY = "65786365-6c70-6f69-6e74-2e636f6d0001"
     const val BES_GATT_WRITE = "65786365-6c70-6f69-6e74-2e636f6d0002"
 
-    /** Seen on more than one vendor, so useless for IDENTIFICATION (see the note). */
+    /** Seen on more than one vendor, so no use for identification. */
     val SHARED =
         setOf(
             "00000000-deca-fade-deca-deafdecacaff",
             "81c2e72a-0591-443e-a1ff-05f988593351",
-            // Answers a fourth framing on the JBL — `fe 03 01 04` then 16 zero bytes.
-            // Not identified, and not pursued: it is on the Sony and both Bose too,
-            // so whatever it is, it is not the JBL's control channel.
+            // Answers another framing on the JBL (`fe 03 01 04` then 16 zero bytes); not
+            // identified. Also on the Sony and both Bose, so not the JBL's control channel.
             "931c7e8a-540f-4686-b798-e8df0a2ad9f7",
             "f8d1fbe4-7966-4334-8024-ff96c9330e15",
             FAST_PAIR,
         )
 
-    /** The Bluetooth SIG's own, by short code. Never a vendor control channel. */
+    /** The Bluetooth SIG's, by short code; never a vendor control channel. */
     private val STANDARD =
         mapOf(
             "1101" to "SPP",
@@ -110,7 +92,7 @@ object Channels {
 
     enum class Vendor { SONY, BOSE, JBL, JLAB, UNKNOWN }
 
-    /** What a channel speaks — only formats that have actually answered us. */
+    /** What a channel speaks: only formats that have answered. */
     enum class Protocol {
         /** `3e | type | seq | len(4 BE) | payload | sum | 3c`, see [SonyFrame]. */
         SONY_FRAMED,
@@ -125,10 +107,8 @@ object Channels {
     }
 
     /**
-     * What a device's advertisement says about how to talk to it.
-     *
-     * [basis] is how the vendor was decided — printed, because a name-based guess and
-     * a UUID match deserve different amounts of trust from whoever reads it.
+     * What an advertisement says about how to talk to the device. [basis] says how the
+     * vendor was decided (name guess or UUID match), and is printed.
      */
     sealed interface Detection {
         val vendor: Vendor
@@ -138,7 +118,7 @@ object Channels {
         val channel: String?
         val protocol: Protocol
 
-        /** A channel to open, and how to speak on it — [Protocol.NONE] when nothing here can. */
+        /** A channel to open and how to speak on it; [Protocol.NONE] when nothing here can. */
         data class Open(
             override val vendor: Vendor,
             override val channel: String,
@@ -164,17 +144,16 @@ object Channels {
         val u = uuids.map { it.lowercase() }.toSet()
         val n = name.lowercase()
 
-        // Unique markers first: a UUID match is the only evidence that cannot be
-        // coincidence. Note the channel is not always the marker.
+        // Unique UUID markers first; the channel is not always the marker.
         if (SONY in u) return Detection.Open(Vendor.SONY, SONY, Protocol.SONY_FRAMED, "unique uuid")
         if (BOSE_MUSIC in u) {
-            // Identified by 9b26d8c0, but talked to over SPP. Driven and confirmed.
+            // Identified by 9b26d8c0, spoken to over SPP.
             return Detection.Open(Vendor.BOSE, SPP, Protocol.BOSE, "unique uuid, speaks on spp")
         }
 
-        // Fast Pair. Every certified device has it, so it names no vendor — the name
-        // does that. It is offered as the channel because it is the only one on these
-        // two that answers, but it buys state, not control.
+        // Fast Pair names no vendor (every certified device has it); the name does. Offered
+        // as the channel because it is the only one that answers on these two, but it gives
+        // state, not control.
         if (FAST_PAIR in u) {
             val who =
                 when {
@@ -186,14 +165,13 @@ object Channels {
             return Detection.Open(who, FAST_PAIR, Protocol.FAST_PAIR, basis)
         }
 
-        // A JLab without Fast Pair: what is left is an OTA service and one unknown,
-        // neither of which answers, so there is nothing to connect to.
+        // A JLab without Fast Pair: only an OTA service and an unknown one, neither answers.
         if (BES_OTA in u || JLAB_UNIDENTIFIED in u) {
             return Detection.Silent(Vendor.JLAB, "only silent uuids")
         }
 
-        // A Bose QC35 advertises plain SPP and nothing else that identifies it, so
-        // the name is all there is — and the answer says so.
+        // A QC35 advertises plain SPP and nothing identifying, so only the name is left; the
+        // basis says so.
         if (SPP in u) {
             return if ("bose" in n) {
                 Detection.Open(Vendor.BOSE, SPP, Protocol.BOSE, "name, spp is ambiguous")
@@ -209,7 +187,7 @@ object Channels {
         return Detection.Silent(Vendor.UNKNOWN, "no control channel advertised")
     }
 
-    /** A trailing note for the `list` output, so a reader is not left guessing. */
+    /** A trailing note for the `list` output. */
     fun annotate(uuid: String): String {
         val u = uuid.lowercase()
         STANDARD[u.substring(4, 8)]?.let {

@@ -118,46 +118,33 @@ import org.xinutec.volume.protocol.setMultipoint
 import org.xinutec.volume.protocol.settingNote
 
 /**
- * Tag for the one thing about this app that cannot be established off-device:
- * whether the screen follows the radio, and **which** broadcast makes it do so.
- *
- * Kept rather than deleted after the question was answered. The ACL and profile
- * events race, the winner depends on the pair and on how the link came up, and a
- * reasoned answer about which one arrived first is exactly the kind that was wrong
- * before. `adb logcat -s VolumeLive` prints the chain; `scripts/watch-list.sh`
- * reads it from the outside.
+ * Log tag for whether the screen follows the radio and which broadcast drives it.
+ * The ACL and profile events race, and the winner varies by pair. `adb logcat -s
+ * VolumeLive` prints the chain; `scripts/watch-list.sh` reads it.
  */
 internal const val LIVE = "VolumeLive"
 
 /**
- * The screen's hands: everything that blocks, off the main thread.
+ * The screen's actions: everything that blocks, off the main thread.
  *
- * **Connecting is slow and unevenly so.** An RFCOMM open is about a second; the
- * JBL needs an LE scan first and can take twenty-five, because its address rotates
- * and it advertises in bursts. So nothing here is done eagerly on load — a device
- * is opened when its owner asks for it, and the wait is shown rather than hidden.
- *
- * One background thread, not a pool: two connects at once contend for the same
- * radio, and the failures that produces look like protocol faults.
+ * Connecting is slow and uneven: an RFCOMM open takes about a second, the JBL up to
+ * 25 (an LE scan for its rotating address first). One background thread, not a
+ * pool: two connects at once contend for the radio and fail in ways that look like
+ * protocol faults.
  */
 class DeviceController(
     private val context: Context,
     private val adapter: BluetoothAdapter?,
     private val onScreen: (Screen) -> Unit,
 ) : SettingActions {
-    // ⚠ NOT this object's sessions. The tile and the widget drive the same
-    // headphones from the same process, and a second control channel to a device
-    // that already has one simply fails — so the process owns them, not the screen.
+    // The process's sessions, not this object's: the tile and widget drive the same
+    // headphones, and a second control channel to a device fails.
     private val work = Sessions.work
     private var screen = Screen(emptyList(), Emptiness.LOOKING)
 
     /**
-     * The tile changed a mode; re-read that one card.
-     *
-     * Re-reads rather than trusting what the tile reported, because the tile's word
-     * for it went through a [org.xinutec.volume.protocol.Confirmation] that may have
-     * been `Unverifiable` — and copying that across would launder an unconfirmed
-     * write into a selected chip. Cheap: the session is already open.
+     * The tile changed a mode: re-read that card. Not copied from the tile, whose
+     * result may have been `Unverifiable`. The session is already open.
      */
     private val watcher: (String) -> Unit = { address ->
         work.execute { Sessions.existing(address)?.let { describe(address, it) } }
@@ -168,24 +155,15 @@ class DeviceController(
     }
 
     /**
-     * The headphones that are actually here, opened as soon as they are listed.
-     *
-     * ⚠ **Connected, not merely bonded.** Nothing here can be driven over a link
-     * that does not exist, and an earlier version listed every paired device —
-     * including a speaker in another room, with a Connect button that could only
-     * fail slowly.
-     *
-     * Opening is automatic because a device that is connected and supported has
-     * nothing to decide: its owner opened the app to change a mode, and making them
-     * tap Connect first was one slow device (the JBL, whose LE scan can take 25 s)
-     * setting the policy for the other four, which take about a second.
+     * The connected (not merely bonded) drivable headphones, opened as soon as they are
+     * listed: the owner opened the app to change something, and most devices open in
+     * about a second.
      */
     fun refresh() =
         work.execute {
             val adapter = adapter ?: return@execute emit(Screen(emptyList(), Emptiness.NO_ADAPTER))
-            // ⚠ Before touching `bondedDevices`, which returns an EMPTY SET rather
-            // than failing while the radio is off — the one case where the honest
-            // answer and the most misleading one are the same value.
+            // Check first: `bondedDevices` returns an empty set, not an error, while the radio is
+            // off.
             if (!adapter.isEnabled) {
                 return@execute emit(Screen(emptyList(), Emptiness.BLUETOOTH_OFF))
             }
@@ -201,7 +179,7 @@ class DeviceController(
                 bonded
                     .filter { it.address in here && drivable(it) }
                     .sortedBy { it.name ?: it.address }
-            // Narrowest true statement about why the list came out empty.
+            // The narrowest true reason the list is empty.
             val whenEmpty =
                 when {
                     bonded.isEmpty() -> Emptiness.NONE_BONDED
@@ -212,31 +190,25 @@ class DeviceController(
                 LIVE,
                 "refresh: bonded=${bonded.size} connected=${here.size} listed=${listed.size}",
             )
-            // ⚠ Reconcile, do not rebuild: this runs again every time anything
-            // connects or disconnects, and a rebuild would blink every card back to
-            // "connecting" and re-read what it already knew.
+            // Reconcile, do not rebuild: this runs on every connect and disconnect, and a
+            // rebuild would reset every card to "connecting".
             emit(
                 screen.reconciled(
                     listed.map { it.address to (it.name ?: "(unnamed)") },
                     whenEmpty,
-                    // ⚠ Recomputed every refresh rather than cached: the active output
-                    // moves when anything connects, and a card offering a volume that
-                    // belongs to another device is worse than offering none.
+                    // Recomputed every time: the active output moves when anything connects.
                     Active.address(context),
                 ),
             )
-            // Anything that went away keeps no socket open.
+            // Close sockets for devices that went away.
             Sessions.held().filterNot { a -> listed.any { it.address == a } }.forEach(::drop)
-            // Sequentially, on this one thread: two connects at once contend for the
-            // radio, and what that produces looks like a protocol fault.
+            // One at a time: concurrent connects contend for the radio.
             listed.forEach { holding(it.address) { openIfNeeded(it.address) } }
         }
 
     /**
-     * A device came or went. Re-reads the whole list rather than trusting the
-     * broadcast's extra: the ACL events arrive for devices this app does not care
-     * about, and a profile can connect a moment after the ACL does, so asking again
-     * is both simpler and more accurate than patching one entry.
+     * A device came or went: re-read the whole list. ACL events arrive for unrelated
+     * devices, and a profile can connect after the ACL does.
      */
     fun onLinkChanged(address: String, dropSession: Boolean = true) {
         if (dropSession) drop(address)
@@ -244,11 +216,8 @@ class DeviceController(
     }
 
     /**
-     * Whether to list a device at all.
-     *
-     * Deliberately generous: a bonded device with SPP might be a renamed Bose, and
-     * only asking it settles that. Better to offer a Connect that reports "it
-     * answered neither way" than to hide the pair its owner is holding.
+     * Whether to list a device. Generous: a bonded device with SPP might be a renamed
+     * Bose, and only asking settles it.
      */
     private fun drivable(d: BluetoothDevice): Boolean {
         val uuids =
@@ -261,7 +230,7 @@ class DeviceController(
 
     fun connect(address: String) = work.execute { holding(address) { openIfNeeded(address) } }
 
-    /** Bracket the lease; the bookkeeping and its traps live in [Sessions]. */
+    /** Brackets the lease; see [Sessions]. */
     private fun <T> holding(address: String, body: () -> T): T = Sessions.holding(address, body)
 
     fun set(address: String, mode: AncMode) =
@@ -296,25 +265,15 @@ class DeviceController(
     }
 
     /**
-     * Ask a device for everything it has beyond ANC.
-     *
-     * ⚠ **On demand, not on connect.** The XM4 answers six separate round trips and
-     * takes about three seconds; doing this while listing devices would hold every
-     * card behind the slowest one, for settings most openings of the app do not want.
-     *
-     * **Reads only.** Nothing here writes, so it is safe to run against a pair
-     * somebody is wearing — which is also why it is the thing the screen does first.
+     * Reads everything a device has beyond ANC. On demand, not on connect: the XM4 takes
+     * about three seconds. Reads only, so safe on a pair someone is wearing.
      */
     override fun loadSettings(address: String) =
         work.execute {
             holding(address) {
                 val s = openIfNeeded(address) ?: return@holding
-                // ⚠ **Kept, not re-read.** `openIfNeeded` has just described this card,
-                // and describing it again after the read below asks the device for its
-                // mode and its name a second time — on the QC45 both are functions the
-                // settings read in between already returns. Restoring the state from a
-                // moment ago costs nothing; asking again cost two round trips and could
-                // not have learned anything the mode table did not. #1191.
+                // Kept, not re-read: `openIfNeeded` just read the mode and name, and on the QC45
+                // the settings read below covers both.
                 val ready = screen.cards.firstOrNull { it.address == address }?.state
                 update(address, DeviceState.Busy("reading settings…"))
                 val settings = runCatching { readSettings(s) }.getOrNull()
@@ -323,32 +282,25 @@ class DeviceController(
                     update(address, DeviceState.Unavailable("lost the connection while reading"))
                     return@holding
                 }
-                // Put the card back to Ready before attaching, or `withSettings`
-                // finds a Busy card and drops the read on the floor. ⚠ Falls back to
-                // asking when there was no Ready state to keep — an unread card, which
-                // is the one case where the values are not already known.
+                // Back to Ready before attaching, or `withSettings` drops the read on a Busy card.
+                // Asks the device only when there was no Ready state to keep.
                 if (ready is DeviceState.Ready) update(address, ready) else describe(address, s)
                 emit(screen.withSettings(address, settings))
             }
         }
 
     /**
-     * Every row this device answers for, read in one pass.
-     *
-     * ⚠ **The XM4's multipoint refusal is measured, not guessed.** It acks `d8 d2 01 01`
-     * and then ignores it, and Sony's own app fails identically — [RefusalReason.DEVICE].
-     * The QC45 accepts the same write from this code.
-     *
-     * Each branch reads into locals in a fixed order before building rows, so the
-     * exchanges on the wire are in the order the device has always been asked.
+     * Every row this device answers for, in one pass. Each branch reads into locals in
+     * a fixed order before building rows, so the device sees the same sequence each
+     * time.
      */
     private fun readSettings(s: Session): Settings {
         val t = s.transport
         val rows: List<Setting?> =
             when (val d = s.headphones.driver) {
                 is Drivers.SonyXm4 -> {
-                    // ONE read for the value and whether it may move — see
-                    // [Drivers.SonyXm4.readFocus].
+                    // One read for the value and whether it can be set
+                    // ([Drivers.SonyXm4.readFocus]).
                     val focus = d.readFocus(t)
                     val eq = d.readEq(t)
                     val bands = d.bands(t)
@@ -374,8 +326,7 @@ class DeviceController(
                         },
                         autoOff?.let(::AutoOffRow),
                         quality?.let(::SoundQualityRow),
-                        // ⚠ The button is writable: it sat refused for eight days because
-                        // this app never subscribed to the alert the write waits on. #965.
+                        // Writable once the alert the write waits on is subscribed to.
                         button?.let { SonyButtonRow(it, buttonOptions) },
                         battery?.let { BatteryRow(it) },
                         dsee?.let { DseeRow(it, w) },
@@ -392,21 +343,16 @@ class DeviceController(
                     )
                 }
 
-                // The SoundLink Revolve — a speaker, so no ANC row and no chips.
-                //
-                // ⚠ **Every read here was measured on this unit**, not inherited from the
-                // QC35: `01 04` standby, `01 02` name, `02 02` battery, `02 05` charger and
-                // `05 05` volume all answered. `readAll` is deliberately NOT used —
-                // `01 01` was never driven on this unit.
+                // The SoundLink Revolve, a speaker: no ANC row. Every read here was tested on this
+                // unit (`01 04`, `01 02`, `02 02`, `02 05`, `05 05`); `readAll` is not used because
+                // `01 01` was never tested on it.
                 Drivers.BoseRevolve -> {
                     val battery = BoseBattery.state(t.exchange(BoseBattery.get()))
-                    // `01 03` read DIRECTLY: the Revolve answers it byte-identically to
-                    // the QC35, so the same decoder applies.
+                    // `01 03` read directly; the Revolve answers it like the QC35.
                     val prompts = BoseVoicePrompts.read(t)
                     val standby = Drivers.BoseRevolve.readStandby(t)
                     val name = Drivers.BoseRevolve.name(t)
-                    // ⚠ The charger bit rides on [Battery.charging], which the QC35 leaves
-                    // null because it does not answer `02 05` at all.
+                    // Charging goes in [Battery.charging], which the QC35 leaves null (no `02 05`).
                     val charging = battery?.let { Drivers.BoseRevolve.readCharging(t) }
                     val volume = Drivers.BoseRevolve.readVolume(t)
                     listOf(
@@ -427,16 +373,13 @@ class DeviceController(
                     )
                 }
 
-                // ⚠ Not `d.` — matching an `object` does not smart-cast, so this names
-                // it again rather than going through the `Driver` it is typed as.
+                // Named again: matching an `object` does not smart-cast `d`.
                 Drivers.BoseQc35 -> {
-                    // ⚠ ONE exchange, not one per setting — `01 01` GET_ALL is also the
-                    // device's own enumeration of what it has.
+                    // One exchange: `01 01` GET_ALL, which also lists what the device has.
                     val all = Drivers.BoseQc35.readAll(t)
                     val devices = Drivers.BoseQc35.readDevices(t)
                     val pairing = Drivers.BoseQc35.readPairing(t)
-                    // A second exchange: battery is block 02, and GET_ALL covers only
-                    // the block it is asked about.
+                    // Battery is block 02; GET_ALL covers only block 01.
                     val battery = BoseBattery.state(t.exchange(BoseBattery.get()))
                     listOf(
                         all?.standby?.let(::StandbyRow),
@@ -453,13 +396,13 @@ class DeviceController(
                 }
 
                 Drivers.BoseQc45 -> {
-                    // **ONE exchange for the whole of block 01** — the reply already
-                    // carries the tone, the button and multipoint. The three payloads were
-                    // compared byte-for-byte against their individual reads first: `01 05`
-                    // and `01 06` mean different things on these two models.
+                    // One exchange for block 01: the reply carries tone, button and multipoint
+                    // (checked against their individual reads; `01 05` and `01 06` differ between
+                    // models).
                     val all = Drivers.BoseQc45.readAll(t)
-                    // The device's own named modes, which AncMode cannot express — see
-                    // CncModes. Read every time: the button on the headphones moves it.
+                    // The device's named modes ([CncModes]). Read every time: the headphones'
+                    // button
+                    // changes the selection.
                     val cnc = Drivers.BoseQc45.readModes(t)
                     listOf(
                         all?.tone?.let(::ToneRow),
@@ -475,8 +418,9 @@ class DeviceController(
                 }
 
                 Drivers.JblBes -> {
-                    // ⚠ ONE exchange carries both the charge and whether the cups agreed;
-                    // two calls would attach an agreement to a percentage from another frame.
+                    // One exchange for charge and whether the cups agree; two would pair values
+                    // from
+                    // different frames.
                     val charge = Drivers.JblBes.readCharge(t)
                     val curve = Drivers.JblBes.readCurve(t)
                     val timer = Drivers.JblBes.readAutoOff(t)
@@ -517,17 +461,10 @@ class DeviceController(
                 }
 
                 Drivers.JblLivePro2 -> {
-                    // ⚠ **Exactly the reads this device answers, and no others.** All
-                    // sixteen of the M2's were tried; each silent one costs ~1.6 s of
-                    // timeout. Decoders are [Drivers.JblBes]'s — the frames ARE the M2's,
-                    // byte for byte, and only ANC differs.
-                    //
-                    // **Four reads that ANSWER are dropped**: a reply that decodes is not
-                    // evidence the field means here what it means on an over-ear, so a row
-                    // needs `jbl.stc.com` to offer it for THIS model. No power-off row:
-                    // `aa 97` has never been sent here.
-                    //
-                    // Which reads were driven, against which instrument, is in
+                    // Only the reads this device answers: each silent one costs ~1.6 s of timeout.
+                    // Decoders are [Drivers.JblBes]'s; only ANC differs. Some reads that answer are
+                    // still left out, because the vendor app (`jbl.stc.com`) does not offer them on
+                    // this model. No power-off row: `aa 97` has never been sent here. Details in
                     // `docs/protocols.md`.
                     val charge = Drivers.JblLivePro2.readCharge(t)
                     val timer = Drivers.JblLivePro2.readAutoOff(t)
@@ -537,13 +474,11 @@ class DeviceController(
                     val gestures = Drivers.JblLivePro2.readGestures(t)
                     val advancedAnc = Drivers.JblLivePro2.readAdvancedAnc(t)
                     val voiceAware = Drivers.JblLivePro2.readVoiceAware(t)
-                    // ⚠ Names from [JblEqPreset], NOT [JBL_EQ_PRESETS] — a different field
-                    // with the same small integers.
+                    // Names from [JblEqPreset], not [JBL_EQ_PRESETS]: a different field.
                     val eq = Drivers.JblLivePro2.readEq(t)
-                    // ⚠ Read every time the section opens: it is the guard on the locating
-                    // tone, and a bud that went into an ear since would still get a button.
+                    // Read every time: it guards the locating tone.
                     val inEar = Drivers.JblLivePro2.readInEar(t)
-                    // ✅ Its own payload table — see [Drivers.JblLivePro2.SMART_AV].
+                    // Its own payload table ([Drivers.JblLivePro2.SMART_AV]).
                     val smartAv = Drivers.JblLivePro2.readSmartAv(t)
                     listOf(
                         timer?.let(::IdleTimerRow),
@@ -570,9 +505,7 @@ class DeviceController(
                 }
 
                 is Drivers.JLabQcy -> {
-                    // ⚠ **Two reads for one row.** The JLab keeps the switch and the mode in
-                    // separate commands, so the row needs both: a guessed mode would put a
-                    // choice on screen that nothing read.
+                    // Two reads for one row: the JLab keeps switch and mode in separate commands.
                     val on = Drivers.JLabQcy.readSpatial(t)
                     val mode = Drivers.JLabQcy.readSpatialMode(t)
                     val battery = Drivers.JLabQcy.readBattery(t)
@@ -603,7 +536,7 @@ class DeviceController(
         return Settings(rows.filterNotNull(), attempted = true)
     }
 
-    /** Bose's voice prompts from GET_ALL. ✅ Bose is the only driver with this writer. */
+    /** Bose's voice prompts from GET_ALL. Only Bose has this writer. */
     private fun bosePrompts(all: BoseAll): VoicePromptsRow? =
         all.voicePrompts?.let {
             VoicePromptsRow(
@@ -615,9 +548,8 @@ class DeviceController(
         }
 
     /**
-     * This session's driver as [C], or null when the device does not have it. Every
-     * setter reaches its driver this way, so a write meant for another model is refused
-     * rather than sent down this device's link.
+     * This session's driver as [C], or null. Every setter goes through this, so a write
+     * meant for another model is refused, not sent.
      */
     private inline fun <reified C> Session.can(): C? = headphones.driver as? C
 
@@ -629,11 +561,11 @@ class DeviceController(
     private val Session.bose: BoseSettingsDriver?
         get() = can<BoseSettingsDriver>()
 
-    /** The XM4's own settings have one implementor, so the model is the capability. */
+    /** The XM4's settings have one implementor, so the model is the capability. */
     private val Session.sony: Drivers.SonyXm4?
         get() = can<Drivers.SonyXm4>()
 
-    /** Every settings write goes through here: drive it, then re-read the truth. */
+    /** Every settings write goes through here: drive it, then re-read. */
     private fun <T> applied(
         address: String,
         what: String,
@@ -642,14 +574,9 @@ class DeviceController(
     ) = driven(address, what, { it.settingNote(describe) }, body)
 
     /**
-     * [applied] for a write whose outcome is not a [Confirmation].
-     *
-     * ⚠ **Extracted rather than copied.** Everything below is load-bearing and was learned
-     * the hard way — the mode kept across [DeviceState.Busy], the re-read that does not
-     * trust the write's own answer, the log line that prints both. A second copy would
-     * drift from it, and the JBL gesture write is exactly the caller that needs all three:
-     * a refused write there can leave the device in a state the write's answer does not
-     * name. See [org.xinutec.volume.protocol.GestureWrite].
+     * [applied] for a write whose outcome is not a [Confirmation] (the JBL gesture
+     * write, whose refusal can leave a state its answer does not name). Shares the
+     * mode kept across [DeviceState.Busy], the re-read, and the log line.
      */
     private fun <O : Any> driven(
         address: String,
@@ -659,13 +586,9 @@ class DeviceController(
     ) = work.execute {
         holding(address) {
             val s = openIfNeeded(address) ?: return@holding
-            // ⚠ **Taken before [DeviceState.Busy] overwrites it**, and kept rather
-            // than re-read below. Changing the equaliser is not a question about noise
-            // cancelling: re-asking spent a round trip on something nothing had
-            // invalidated, and on the JBL — where a reply can be a keepalive that
-            // arrived first — it came back empty and the mode silently went blank.
-            // Measured: switching auto power off on the JBL cleared its
-            // selected ANC chip, with the headphones still plainly cancelling noise.
+            // Taken before Busy overwrites it, and kept: a settings write does not change the
+            // ANC mode, and re-reading it on the JBL could return empty (a keepalive arriving
+            // first) and blank the chip.
             val mode = (card(address)?.state as? DeviceState.Ready)?.mode
             update(address, DeviceState.Busy("$what…"))
             val c = runCatching { body(s) }
@@ -696,24 +619,13 @@ class DeviceController(
                 )
                 return@holding
             }
-            // ⚠ Re-read rather than assume. `Confirmed` already means a read agreed,
-            // but the other two do not, and the row must show what the device says.
+            // Re-read: only `Confirmed` means a read agreed, and the row must show the device's
+            // value.
             val settings = runCatching { readSettings(s) }.getOrNull() ?: return@holding
-            // The write's own answer and the refresh's answer, side by side. Three
-            // hypotheses about #1107 were formed by reasoning about frames and none
-            // survived contact; this prints the disagreement instead of predicting it.
-            // **`eq` is in here because a bare `Confirmed` is not evidence about
-            // WHICH value landed.** A slider dragged too small rounds back to where it
-            // started, writes the value already held, and confirms — indistinguishable
-            // in the log from a drag that moved a band. Measured, and it
-            // cost a re-run to notice the screen and the log did not disagree because
-            // neither of them named a number.
-            // **The JLab needs its SLOTS beside its curve, for the same reason.** `49`
-            // answers a preset index and ten bytes, and a measurement caught those two
-            // disagreeing — the index moved to a preset whose stored curve is flat while
-            // the bytes stayed cut. Neither the card nor this log could show which slot
-            // the bytes belonged to, so `71` is printed alongside them; the question is
-            // not answerable from the curve alone. See [JLabEq].
+            // The write's outcome and the refresh's values side by side. `eq` is included
+            // because `Confirmed` alone does not say which value landed (a tiny drag rounds back
+            // and confirms the old value). The JLab's slots go beside its curve: `49` can report
+            // a preset index whose stored curve does not match the live bytes ([JLabEq]).
             Log.i(
                 LIVE,
                 "$what: wrote=$outcome refresh: eq=${settings.get<PresetEqRow>()?.eq?.levels} " +
@@ -738,7 +650,7 @@ class DeviceController(
 
     private fun card(address: String) = screen.cards.firstOrNull { it.address == address }
 
-    /** A builder refused the value before any frame existed, so the link is fine. */
+    /** A builder refused the value before any frame was sent, so the link is fine. */
     private fun refused(e: IllegalArgumentException) =
         Note("not sent: ${e.message}", NoteKind.PROBLEM)
 
@@ -748,10 +660,7 @@ class DeviceController(
             d.setEq(it.transport, preset)
         }
 
-    /**
-     * ⚠ Reports the LEVELS, not the preset — the preset is deliberately unchanged by
-     * this write, so naming it in the outcome would describe the wrong thing.
-     */
+    /** Reports the levels, not the preset: this write leaves the preset unchanged. */
     override fun setEqLevels(address: String, levels: List<Int>) =
         applied<EqSetting>(
             address,
@@ -775,8 +684,8 @@ class DeviceController(
         }
 
     /**
-     * The Status echoes the byte written, unlike multipoint's flags word, so this
-     * compares directly — see [org.xinutec.volume.protocol.BoseCncPersistence].
+     * The Status echoes the byte written, so it compares directly
+     * ([org.xinutec.volume.protocol.BoseCncPersistence]).
      */
     override fun setCncPersistence(address: String, on: Boolean) =
         applied<Boolean>(address, "setting noise persistence", { if (it) "on" else "off" }) { s ->
@@ -791,10 +700,8 @@ class DeviceController(
         }
 
     /**
-     * ⚠ **`was` comes from the CARD, which is what the owner was looking at when they
-     * tapped.** Re-reading the map first would spend a round trip and still be a guess
-     * about the moment between the two frames — and if the two disagreed, the value to
-     * put back is the one on screen, not one the device volunteered in between.
+     * `was` comes from the card, which is what the owner saw when tapping; that is what
+     * to restore if the device refuses.
      */
     override fun setGesture(address: String, g: Gesture, want: GestureAction) =
         driven(address, "setting ${g.label}", { it.note(GestureAction::label) }) {
@@ -808,8 +715,7 @@ class DeviceController(
         }
 
     override fun setTimedOff(address: String, v: TimedOff) =
-        // ⚠ The label names the MINUTES too: a duration chip tapped while the switch is
-        // off changes only that byte, and "off → off" would read as a no-op in the log.
+        // The label includes the minutes: a duration chip tapped while off changes only that.
         applied<TimedOff>(
             address,
             "setting power off",
@@ -863,10 +769,7 @@ class DeviceController(
             d.deleteMode(it.transport, slot)
         }
 
-    /**
-     * ⚠ **Sent on release, not per slider step.** Bose Music writes once per position —
-     * eight frames for one drag — and there is no reason to put that on the channel.
-     */
+    /** Sent on release, not per slider step. */
     override fun setCncLevel(address: String, slot: Int, level: Int) =
         applied<CncModes>(
             address,
@@ -881,8 +784,7 @@ class DeviceController(
         applied<BoseStandby>(
             address,
             "setting standby timer",
-            // ⚠ Named the way the card names it, so "never" does not appear in the log
-            // as "0 min" — which would read as powering off at once.
+            // Named as on the card, so the log does not say "0 min".
             { if (it.minutes == 0) "never" else "${it.minutes} min" },
         ) {
             val d = it.bose ?: return@applied null
@@ -891,8 +793,8 @@ class DeviceController(
 
     override fun setName(address: String, name: String) =
         applied<String>(address, "renaming", { it }) {
-            // ⚠ The device's answer, not the request: if it trimmed or refused the
-            // name, what it now reports IS the name, and the card must not disagree.
+            // The device's answer, not the request: if it trimmed or refused the name, the
+            // card shows what it reports.
             val d = it.bose ?: return@applied null
             d.setName(it.transport, name)
         }
@@ -965,11 +867,8 @@ class DeviceController(
         }
 
     /**
-     * ⚠ **Raising this raises how loud the headphones can get.** Writable at the user's
-     * explicit request. It re-reads rather than trusting the reply: `69`
-     * answers `01` for every level, so it is an ack and says nothing about what the device
-     * did — and reporting a hearing control as set when it was not is the worst version of
-     * that mistake.
+     * Raising this raises how loud the headphones can get. Writable at the user's
+     * explicit request. Re-reads: `69` answers `01` for every level.
      */
     override fun setSafeHearing(address: String, level: JLabSafeHearing.Level) =
         applied<JLabSafeHearing.Level>(
@@ -982,8 +881,8 @@ class DeviceController(
         }
 
     /**
-     * ⚠ **Can RAISE band levels** — the JLab's stored presets are flat while its live
-     * Custom curve is cut in two places. Writable at the user's explicit request.
+     * Can raise band levels: the stored presets are flat while the live Custom curve is
+     * cut in two bands. Writable at the user's explicit request.
      */
     override fun setJlabEq(address: String, curve: JLabCurve) =
         applied<JLabCurve>(
@@ -1026,14 +925,9 @@ class DeviceController(
         }
 
     /**
-     * The XM4's on/off settings, all through [SonyXm4.setSwitch], which writes and
-     * then **reads back** — the reply is never the evidence on this device.
-     *
-     * [setTouchPanel] is one of these too and sits further down, past
-     * [setVoiceGuidance], out of sight of this block. Count the callers of [sonySwitch],
-     * never this sentence.
-     *
-     * Only the Sony has them; any other device is told so and sent nothing.
+     * The XM4's on/off settings, through [SonyXm4.setSwitch], which writes and reads
+     * back. [setTouchPanel] uses it too, further down. Other devices are told so and
+     * sent nothing.
      */
     override fun setDsee(address: String, on: Boolean) = sonySwitch(address, "dsee", SonyDsee, on)
 
@@ -1043,19 +937,13 @@ class DeviceController(
     override fun setSpeakToChat(address: String, on: Boolean) =
         sonySwitch(address, "speak-to-chat", SonySpeakToChat, on)
 
-    /**
-     * ⚠ **No [applied] and no read-back**, and that is not an omission: the link drops as
-     * the device acts, so re-reading would ask a question of something that has gone. The
-     * card follows the radio, which is where the answer actually shows up.
-     */
+    /** No read-back: the link drops as the device acts. The card follows the radio. */
     override fun powerOff(address: String) =
         work.execute {
             holding(address) {
                 val s = openIfNeeded(address) ?: return@holding
                 update(address, DeviceState.Busy("switching off…"))
-                // ⚠ A `when`, not a cast. Two vendors answer this now and a third
-                // will not: casting would crash the worker on whichever device is
-                // added next, at the one moment the owner is trying to end a session.
+                // A `when`, not a cast, so a device without power-off cannot crash the worker.
                 runCatching {
                     when (val d = s.headphones.driver) {
                         is Drivers.SonyXm4 -> d.powerOff(s.transport)
@@ -1078,11 +966,9 @@ class DeviceController(
         sonySwitch(address, "the touch panel", SonyTouchPanel, on)
 
     /**
-     * Ask the XM4 to change its CUSTOM key.
-     *
-     * ⚠ **This may end by putting a question on the card rather than finishing.** The
-     * device will not commit until its alert is answered, and answering yes drops the
-     * audio link — so the answer is the owner's, not ours. [answerButton] resumes it.
+     * Asks the XM4 to change its CUSTOM key. May end with a question on the card: the
+     * device will not commit until its alert is answered, and yes drops the audio link.
+     * [answerButton] continues.
      */
     override fun setSonyButton(address: String, action: SonyButton.Action) =
         work.execute {
@@ -1101,8 +987,8 @@ class DeviceController(
                     }
 
                     ButtonWrite.Unchanged -> {
-                        // No alert means nothing changed — including the ordinary
-                        // case of choosing the value already set. Re-read either way.
+                        // No alert means nothing changed (including choosing the current value).
+                        // Re-read.
                         refresh(address, s)
                     }
                 }
@@ -1110,11 +996,9 @@ class DeviceController(
         }
 
     /**
-     * Pass the owner's answer to the device.
-     *
-     * ⚠ **A yes takes the link down with it.** The session is dropped and reopened before
-     * the read-back, because the socket this was sent on is already dead — that is the
-     * success path, not an error. See [Drivers.SonyXm4.answerButtonAlert].
+     * Passes the owner's answer to the device. A yes takes the link down, so the
+     * session is dropped and reopened before the read-back
+     * ([Drivers.SonyXm4.answerButtonAlert]).
      */
     override fun answerButton(address: String, yes: Boolean) =
         work.execute {
@@ -1127,34 +1011,22 @@ class DeviceController(
                     refresh(address, s)
                     return@holding
                 }
-                // ⚠ **A yes has already taken the link down.** Reopening is a race against
-                // the device's own reconnect, so this retries rather than waiting a fixed
-                // time and hoping — measured, where a single attempt after 6 s
-                // sometimes lost and left the card showing the PRE-CHANGE value. That is
-                // the worst outcome available: the change had committed and the screen
-                // said it had not.
+                // The link is already down after a yes. Reopening races the device's own
+                // reconnect, so this retries; a single attempt after 6 s sometimes lost and left
+                // the pre-change value on the card.
                 update(address, DeviceState.Busy("reconnecting…"))
                 drop(address)
-                // ⚠ **The loop turns on the READ, not on the socket.** Measured #1137:
-                // the XM4's link is back within a second, so `openIfNeeded` succeeds on
-                // the first try — and then every read on it returns nothing, because the
-                // control channel is not serving yet. Retrying the open therefore exits
-                // immediately with a session that cannot answer, no settings are emitted,
-                // and the card silently keeps the pre-change value.
-                //
-                // A socket that opens is not a device that will answer. That is the
-                // shape of precondition this repo has been caught by before: it passes
-                // for the wrong reason and takes the question away.
+                // Loop on the read, not the socket: the XM4's link is back within a second, but
+                // its control channel answers nothing for a while longer.
                 repeat(RECONNECT_TRIES) {
                     Thread.sleep(RECONNECT_STEP_MS)
                     val again = openIfNeeded(address)
                     if (again != null && refresh(address, again)) return@holding
-                    // That session answers nothing; throw it away rather than reuse it.
+                    // That session answers nothing; discard it.
                     drop(address)
                 }
-                // Say so rather than leave the old value on screen. The write almost
-                // certainly landed — that is what took the link down — and this app has
-                // no way to check until the pair is back.
+                // Say so rather than show the old value: the write almost certainly landed (it is
+                // what dropped the link), but cannot be checked until the pair is back.
                 update(
                     address,
                     DeviceState.Unavailable(
@@ -1164,16 +1036,12 @@ class DeviceController(
             }
         }
 
-    /** Re-read everything and put it on the card; false if the device answered nothing. */
+    /** Re-reads everything onto the card; false if the device answered nothing. */
     private fun refresh(address: String, s: Session): Boolean {
         describe(address, s)
         val read = runCatching { readSettings(s) }.getOrNull()
-        // ⚠ **Kept from #1137, because it is what found the cause and what would find
-        // the next one.** Two explanations were written down first — `withSettings`
-        // dropping the update, or a broadcast refresh winning the race — and this line
-        // refuted both in one run: the read simply returned nothing on a link that had
-        // just come back. Same shape as #1107 and #1117, where reasoning produced
-        // confident wrong answers and one printed value settled it.
+        // Logs the state before and after the read: a reconnected link can open and still
+        // return nothing.
         val before = card(address)?.state
         read?.let { emit(screen.withSettings(address, it)) }
         Log.i(
@@ -1184,10 +1052,7 @@ class DeviceController(
         return read != null
     }
 
-    /**
-     * ⚠ **Takes the whole [ChatDetail]**, because the frame carries all three fields.
-     * A per-field setter here would have to invent the other two.
-     */
+    /** Takes the whole [ChatDetail]: the frame carries all three fields. */
     override fun setChatDetail(address: String, detail: ChatDetail) =
         applied<ChatDetail>(address, "setting speak-to-chat detail", { it.sensitivity.name }) {
             val d = it.sony ?: return@applied null
@@ -1201,10 +1066,8 @@ class DeviceController(
         }
 
     /**
-     * ⚠ **Ambient mode only.** [Drivers.SonyXm4.setFocusOnVoice] does the checking — it
-     * refuses in ANC rather than sending a frame the device accepts and ignores. The UI
-     * also hides the switch there, so this is the second of two guards, deliberately:
-     * the screen's copy of the mode can be stale by the time a tap arrives.
+     * Ambient mode only. [Drivers.SonyXm4.setFocusOnVoice] checks, since the screen's
+     * copy of the mode can be stale; the UI also hides it outside ambient.
      */
     override fun setFocusOnVoice(address: String, on: Boolean) =
         applied<Boolean>(address, "setting focus on voice", { if (it) "on" else "off" }) {
@@ -1212,10 +1075,7 @@ class DeviceController(
             d.setFocusOnVoice(it.transport, on)
         }
 
-    /**
-     * ⚠ The in-ear guard is in the UI, not here: a driver that silently refused would
-     * leave a button on screen that does nothing, which is worse than no button.
-     */
+    /** The in-ear guard is in the UI, so a device that cannot sound gets no button. */
     override fun findBud(address: String, bud: Bud, on: Boolean) {
         val what = if (on) "sounding the ${bud.label} bud" else "stopping the ${bud.label} bud"
         driven<Unit>(address, what, { null }) {
@@ -1224,10 +1084,8 @@ class DeviceController(
     }
 
     /**
-     * ⚠ **Dispatched on the driver, because the PAYLOADS differ by model.** The modes
-     * are shared; the bytes each one carries are not, and `JblSmartAv.set` writes those
-     * bytes — so sending the M2's AUDIO to a LIVE PRO 2 would write the wrong thing
-     * rather than fail visibly.
+     * Dispatched on the driver: the payloads differ by model, and the wrong model's
+     * bytes would write the wrong thing rather than fail.
      */
     override fun setSmartAv(address: String, v: SmartAv) =
         applied<SmartAv>(address, "setting smart audio & video", { it.name.lowercase() }) {
@@ -1281,10 +1139,8 @@ class DeviceController(
                 ?.map { it.uuid.toString() }
                 ?.toSet()
                 .orEmpty()
-        // ⚠ **A device known to have no control channel is not probed again.** The
-        // probe WRITES two Bose frames, and `refresh()` runs it for everything listed
-        // on every connect broadcast — so without this the app sends unsolicited
-        // vendor bytes at a device it has already established says nothing, forever.
+        // A device known to have no control channel is not probed again: the probe writes
+        // two Bose frames, and this runs on every connect broadcast.
         (screen.cards.firstOrNull { it.address == address }?.state as? DeviceState.NoControl)
             ?.let { return null }
         update(address, DeviceState.Busy("connecting…"))
@@ -1316,13 +1172,9 @@ class DeviceController(
     }
 
     /**
-     * Fill in a card from an open session: model, modes and the mode it reports.
-     *
-     * ⚠ **Called on the reused path too, and that is the whole point.** Sessions are
-     * owned by the process now, so the Quick Settings tile can have opened this
-     * channel before the screen ever asked. Returning early with "we already have a
-     * session" left the card on [DeviceState.Idle] — reading *"Not connected"*, with
-     * a Connect button, for a device the tile was driving at that moment. Measured.
+     * Fills in a card from an open session: model, modes and current mode. Also called
+     * when the session already exists: the tile may have opened it before the screen
+     * asked, and skipping this left the card on [DeviceState.Idle].
      */
     private fun describe(address: String, session: Session): Session {
         update(address, DeviceState.Busy("reading…"))
@@ -1330,8 +1182,8 @@ class DeviceController(
             session.can<AncDriver>()?.let { d ->
                 runCatching { d.read(session.transport) }.getOrNull()
             }
-        // The name the device holds beats the bonded record, which for this phone's
-        // QC35 is the LE advertisement's truncation of what its owner actually set.
+        // The device's name over the bonded record, which may be a truncated LE
+        // advertisement name.
         runCatching { session.headphones.driver.name(session.transport) }
             .getOrNull()
             ?.let { rename(address, it) }
@@ -1344,9 +1196,7 @@ class DeviceController(
                     null
                 }
 
-                // ⚠ **No note at all, and that is the point.** A speaker has no ANC, so
-                // there is no absence to explain — saying anything here would invent a
-                // missing feature. The card simply draws no mode row.
+                // No note: a speaker has no ANC, so there is nothing to explain.
                 NoMode.NO_MODES -> {
                     null
                 }
@@ -1373,25 +1223,18 @@ class DeviceController(
     private fun drop(address: String) = Sessions.drop(address)
 
     /**
-     * Let go of everything, now — the app is no longer on screen.
+     * Releases the radio links now that the app is off screen. The cards stay, so
+     * coming back shows them immediately.
      *
-     * **The screen's contents are kept**, so coming back shows the cards
-     * immediately rather than blinking through "connecting"; only the radio links go.
-     *
-     * **In split screen this never fires.** Both halves stay resumed, so `onStop`
-     * is not called and the lease sweep in [Sessions] is the only thing that lets go.
-     * That is exactly the arrangement on this phone, which is why the tile could not
-     * open a channel the app was holding — and why sessions are owned per-process
-     * rather than per-screen.
+     * In split screen both halves stay resumed and `onStop` never fires; the lease sweep
+     * in [Sessions] is what releases then.
      */
     fun release() = Sessions.releaseAll()
 
     /**
-     * The activity is going; the process and its channels are not.
-     *
-     * ⚠ Unwatch, or this controller outlives its screen: [Sessions] is a process-level
-     * object, so a retained callback would keep a destroyed activity's closure alive
-     * and push updates at a screen nobody can see.
+     * The activity is going; the process and its channels are not. Unwatches, or
+     * [Sessions] (process-level) would keep this controller and push updates to a dead
+     * screen.
      */
     fun closeAll() {
         Sessions.unwatch(watcher)
@@ -1399,17 +1242,9 @@ class DeviceController(
     }
 
     /**
-     * Re-stamp which card owns the media volume, from the audio framework's own event.
-     *
-     * ⚠ **Hanging this off state changes was wrong, and two fixes made the same day
-     * collided to prove it.** The first re-stamped on every [update]; the second
-     * stopped re-probing a [DeviceState.NoControl] device, which removed its state
-     * changes entirely. So when the other pair disconnected, the card that HAD become
-     * the output never learned it, and showed no volume row until the app restarted.
-     *
-     * "Which device owns the media volume" is an audio-framework question, and
-     * `AudioDeviceCallback` is its event — it fires when outputs appear and disappear,
-     * which is the fact itself rather than a proxy for it arriving late.
+     * Re-stamps which card owns the media volume, on the audio framework's own event
+     * (`AudioDeviceCallback`), not on card state changes: a [DeviceState.NoControl] card
+     * has no state changes, and missed becoming the output when another pair left.
      */
     fun outputsChanged() =
         work.execute { emit(screen.copy(activeAddress = Active.address(context))) }
@@ -1423,38 +1258,26 @@ class DeviceController(
         onScreen(next)
     }
 
-    /** Same shaping as the card's chips, so the question names what the owner tapped. */
+    /** Same formatting as the card's chips, so the question names what was tapped. */
     private fun pretty(name: String) =
         name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
 
     private companion object {
         /**
-         * How long to wait between attempts to reopen after a commit dropped the link.
-         *
-         * ⚠ **The XM4 reconnects on its own, and not on a schedule.** A single wait of
-         * 6 s was tried first and lost the race often enough to show a stale value on
-         * the card, so this retries instead. Reopening too early gets a refused socket,
-         * which reads exactly like the write having failed.
+         * Wait between attempts to reopen after a commit dropped the link. The XM4
+         * reconnects on its own schedule; reopening too early gets a refused socket.
          */
         const val RECONNECT_STEP_MS = 3_000L
 
-        /** Bounded — `3 s × 8` is 24 s, after which the card says so rather than lying. */
+        /** `3 s x 8` = 24 s, after which the card says it could not check. */
         const val RECONNECT_TRIES = 8
 
         /**
-         * How long a control channel is kept after the last thing that needed it.
+         * How long a control channel stays open after its last use. A backstop for a screen
+         * left open; [release] on background is the main mechanism.
          *
-         * ⚠ **A backstop, not the mechanism.** Releasing on background ([release],
-         * from `onStop`) is what actually stops this app squatting on the radio; this
-         * only catches a screen left open and forgotten, holding links for an hour.
-         *
-         * **Deliberately long.** Letting go quickly only matters while the vendor
-         * apps need the channel, and they are to be uninstalled once this app replaces
-         * them. With nothing to yield to, an eager release only buys a reconnect on the
-         * next tap — a second on RFCOMM, up to 25 on the JBL, whose rotating address
-         * must be found by an LE scan first. Two minutes is long enough that no
-         * interaction pays that, short enough that a forgotten screen does not hold
-         * five links all day.
+         * Long because reopening costs a second on RFCOMM and up to 25 on the JBL, and
+         * nothing else needs the channel once the vendor apps are gone.
          */
         const val IDLE_MS = 120_000L
     }

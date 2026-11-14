@@ -9,23 +9,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The five drivers, against bytes the real headphones actually sent.
- *
- * Every fixture here is a transcript off the wire — see `docs/protocols.md` for
- * where each came from and how it was confirmed. The point of the module split is
- * that this file needs no phone.
+ * The drivers, against bytes the real headphones sent (sources in `docs/protocols.md`).
+ * Needs no phone.
  */
 class DriversTest {
     /** Fresh per test: the Sony driver carries a sequence bit across calls. */
     private val sony = Drivers.SonyXm4()
 
     // ---- Sony ------------------------------------------------------------------
-    // Captured whole, framing and all, from the session that drove it: read Off,
-    // set Ambient, read back. The frames are the exact ones on the wire.
-    //
-    // Named once and used twice — by the driver tests and by the checksum guard
-    // below. Written out at each use, they could drift apart, and the copy the
-    // guard did not check would be the one that lied.
+    // The whole session that drove it, framing included: read Off, set Ambient, read
+    // back. Named once and used by both the driver tests and the checksum guard below.
 
     private val sonyReadRequest = "3e 0c 00 00 00 00 02 66 02 76 3c"
     private val sonyOff = "3e 0c 01 00 00 00 08 67 02 00 02 00 01 00 14 95 3c"
@@ -34,12 +27,10 @@ class DriversTest {
     private val sonyWriteAnc = "3e 0c 00 00 00 00 08 68 02 01 02 02 01 00 00 84 3c"
     private val sonyAck = "3e 01 00 00 00 00 00 01 3c"
 
-    // The three on/off settings. The `Reply` fixtures are the payloads the XM4
-    // actually returned — `e7 02 00 00`, `f7 03 00 01`, `f7 05 00 00`,
-    // each cross-checked against Sound Connect's own screen the same minute. The
-    // request and SET frames are this repo's, and the framing of all of them was
-    // computed outside Kotlin so the guard below is not the encoder marking its own
-    // homework.
+    // The three on/off settings. The `Reply` fixtures are what the XM4 returned (each
+    // checked against Sound Connect's screen); request and SET frames are this repo's.
+    // All framing was computed outside Kotlin, so the guard below is not the encoder
+    // checking itself.
     private val dseeGet = "3e 0c 00 00 00 00 02 e6 02 f6 3c"
     private val dseeOffReply = "3e 0c 00 00 00 00 04 e7 02 00 00 f9 3c"
     private val dseeSetAuto = "3e 0c 00 00 00 00 04 e8 02 00 01 fb 3c"
@@ -50,8 +41,8 @@ class DriversTest {
     private val chatGet = "3e 0c 00 00 00 00 02 f6 05 09 3c"
     private val chatOffReply = "3e 0c 00 00 00 00 04 f7 05 00 00 0c 3c"
 
-    // ⚠ `f8 05 01 01`, not `f8 05 00 01` — Speak-to-Chat writes with a different type
-    // table than it reads with, and the `00` form is acked and does nothing.
+    // `f8 05 01 01`, not `f8 05 00 01`: Speak-to-Chat writes with a different type table
+    // than it reads with; the `00` form is acked and does nothing.
     private val chatSetOn = "3e 0c 00 00 00 00 04 f8 05 01 01 0f 3c"
 
     @Test
@@ -64,8 +55,8 @@ class DriversTest {
 
     @Test
     fun `sony distinguishes ambient from anc by the byte that moved`() {
-        // A fresh driver each time, as a fresh connection gets: the sequence bit is
-        // per-session state, so reusing one here would ask with the other bit.
+        // A fresh driver each time, as for a fresh connection: the sequence bit is
+        // per-session state.
         assertEquals(
             AncMode.AMBIENT,
             Drivers.SonyXm4().read(Replay(sonyReadRequest to sonyAmbient)),
@@ -73,7 +64,7 @@ class DriversTest {
         assertEquals(AncMode.ANC, Drivers.SonyXm4().read(Replay(sonyReadRequest to sonyAnc)))
     }
 
-    /** The write is the frame that was driven, byte for byte. */
+    /** The write is the frame that was sent, byte for byte. */
     @Test
     fun `sony writes the frame that was measured`() {
         val t = Replay(sonyWriteAnc to "")
@@ -81,26 +72,20 @@ class DriversTest {
         assertEquals(sonyWriteAnc, t.sent.first())
     }
 
-    /**
-     * ⚠ The ack is not optional politeness — without it the device stops answering,
-     * which is what made ten inquired types look unsupported.
-     */
+    /** Without the ack the device stops answering. */
     @Test
     fun `sony acknowledges the data frame it received`() {
         val t =
             Replay(sonyReadRequest to sonyOff)
         sony.read(t)
         assertEquals(2, t.sent.size)
-        // type 01, sequence inverted from the 01 the device used.
+        // Type 01, sequence inverted from the device's 01.
         assertEquals(sonyAck, t.sent[1])
     }
 
     /**
-     * ⚠ **Keeps the fixtures honest.** Two of the Sony transcripts above were first
-     * written by hand with invented checksums, and every test still passed — the
-     * driver ignores `checksumOk`, so a wrong fixture is indistinguishable from a
-     * right one until something asserts on it. A fixture that could not have come
-     * off the wire is not evidence about the wire.
+     * Keeps the fixtures honest: the driver ignores `checksumOk`, so a fixture with an
+     * invented checksum would pass every other test.
      */
     @Test
     fun `every sony fixture is a frame the device could actually have sent`() {
@@ -130,10 +115,7 @@ class DriversTest {
         }
     }
 
-    /**
-     * The three reads that were confirmed against the XM4 and against the vendor
-     * app's own screens. Each fixture is the payload the device sent.
-     */
+    /** The three reads confirmed against the XM4 and the vendor app's screens. */
     @Test
     fun `sony reads each on-off setting as the device answered it`() {
         assertEquals(
@@ -151,12 +133,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The regression this exists for is a crossed wire, not a wrong byte.**
-     * Pause-on-removal and Speak-to-Chat are both SYSTEM settings, so they share all
-     * four command bytes — `f6`/`f7`/`f8`/`f9` — and differ only in the type byte. A
-     * decoder that checked the command and skipped to the value would report
-     * Speak-to-Chat's state as pause-on-removal's, and both were read in the same
-     * session, so the two would have looked consistent.
+     * Pause-on-removal and Speak-to-Chat share all four SYSTEM command bytes and differ
+     * only in the type byte; a decoder skipping the type would report one as the other.
      */
     @Test
     fun `no sony switch decodes another switch's reply`() {
@@ -181,10 +159,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **An extended-parameter reply must not read as an on/off.** Speak-to-Chat's
-     * sensitivity and mode-out time live on `fb` SYSTEM_RET_EXTENDED_PARAM with their
-     * own tables, where a `01` in the value position means HIGH or MID rather than
-     * "on". Rejecting it is the settingType check doing its job.
+     * An extended-parameter reply (`fb`, where `01` means HIGH or MID) must not decode as
+     * on/off.
      */
     @Test
     fun `sony ignores a reply whose setting type is not the one asked for`() {
@@ -193,75 +169,64 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **Speak-to-Chat reads with one type table and writes with another**, and sending
-     * the read's byte in a write is accepted, acked, and does nothing. That cost an hour
-     * and a wrong entry in the docs calling the device refusing — it was not.
-     *
-     * `SmartTalkingModeSettingType.ON_OFF` = `00` answers a get;
-     * `SmartTalkingModeParameterType.MODE_ON_OFF` = `01` is what a set must carry.
-     * Both frames below were driven on the XM4.
+     * Speak-to-Chat reads with `SmartTalkingModeSettingType.ON_OFF` (`00`) and writes with
+     * `SmartTalkingModeParameterType.MODE_ON_OFF` (`01`); a write with the read's byte is
+     * acked and ignored. Both frames were sent to the XM4.
      */
     @Test
     fun `sony speak-to-chat writes a different type byte than it reads`() {
         assertArrayEquals(Hex.parse("f8050101"), SonySpeakToChat.set(true).bytes)
         assertArrayEquals(Hex.parse("f8050100"), SonySpeakToChat.set(false).bytes)
-        // the RET, which uses the other table
+        // The RET, with the read table.
         assertEquals(false, SonySpeakToChat.state(Hex.parse("f7050000")))
-        // the NOTIFY, which uses the write's
+        // The NOTIFY, with the write table.
         assertEquals(true, SonySpeakToChat.state(Hex.parse("f9050101")))
     }
 
     /**
-     * The touch panel, in the bytes the XM4 actually exchanged.
-     *
-     * ⚠ **The type byte is the ONLY thing separating this from multipoint**, which the
-     * device refuses for everyone including Sony's own app. `d1` is the touch panel and
-     * takes writes; `d2` is multipoint and does not. A driver that got the byte wrong
-     * would look exactly like the refusal, so this pins both.
+     * The touch panel, as exchanged with the XM4. Only the type byte separates it from
+     * multipoint (`d1` vs `d2`), which the device refuses, so both are pinned.
      */
     @Test
     fun `sony touch panel is general setting d1, not multipoint d2`() {
         assertArrayEquals(Hex.parse("d6d1"), SonyTouchPanel.get().bytes)
         assertArrayEquals(Hex.parse("d8d10101"), SonyTouchPanel.set(true).bytes)
         assertArrayEquals(Hex.parse("d8d10100"), SonyTouchPanel.set(false).bytes)
-        // the RET and the NOTIFY, both as measured
+        // The RET and the NOTIFY, as measured.
         assertEquals(false, SonyTouchPanel.state(Hex.parse("d7d10100")))
         assertEquals(true, SonyTouchPanel.state(Hex.parse("d9d10101")))
-        // ⚠ multipoint's own frame must NOT decode here
+        // Multipoint's frame must not decode here.
         assertNull(SonyTouchPanel.state(Hex.parse("d7d20101")))
     }
 
     /**
-     * Speak-to-Chat's detail frame, in the bytes the XM4 exchanged.
-     *
-     * ⚠ **The whole value goes out every time**, so this asserts the round trip rather
-     * than a field: a set built from a state must reproduce the frame that state came
-     * from, or a caller changing one chip silently rewrites the other two.
+     * Speak-to-Chat's detail frame, as exchanged with the XM4. The whole value goes out on
+     * every write, so a set built from a state must reproduce that state's frame.
      */
     @Test
     fun `sony speak-to-chat detail is one frame carrying three settings`() {
         assertArrayEquals(Hex.parse("fa05"), SonyChatDetail.get().bytes)
-        // the real frame: TYPE_1, AUTO, focus off, MID
+        // The real frame: TYPE_1, AUTO, focus off, MID.
         val measured = SonyChatDetail.state(Hex.parse("fb 05 00 00 00 01"))!!
         assertEquals(ChatSensitivity.AUTO, measured.sensitivity)
         assertEquals(false, measured.voiceFocus)
         assertEquals(ModeOutTime.MID, measured.modeOutTime)
         assertEquals(30, measured.modeOutTime.seconds)
-        // round trip: what was read rebuilds what was sent
+        // Round trip: what was read rebuilds what was sent.
         assertArrayEquals(Hex.parse("fc 05 00 00 00 01"), SonyChatDetail.set(measured).bytes)
-        // the notify is an answer too, and the LOW/on/SLOW frame that was driven
+        // The notify too, with the LOW/on/SLOW frame that was sent.
         val other = SonyChatDetail.state(Hex.parse("fd 05 00 02 01 02"))!!
         assertEquals(ChatSensitivity.LOW, other.sensitivity)
         assertEquals(true, other.voiceFocus)
         assertEquals(60, other.modeOutTime.seconds)
-        // ⚠ an unknown byte refuses the WHOLE frame rather than defaulting one field
+        // An unknown byte refuses the whole frame.
         assertNull(SonyChatDetail.state(Hex.parse("fb0500ff0001")))
         assertNull(SonyChatDetail.state(Hex.parse("fb050000ff01")))
-        // and so does a frame one byte short, rather than reading past it
+        // So does a frame one byte short.
         assertNull(SonyChatDetail.state(Hex.parse("fb05000000")))
     }
 
-    /** The other two agree in both directions, and must keep doing so. */
+    /** The other two agree in both directions. */
     @Test
     fun `sony dsee and pause use one type byte both ways`() {
         assertArrayEquals(Hex.parse("e8020001"), SonyDsee.set(true).bytes)
@@ -271,9 +236,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **Confirmation comes from the read-back, never from the echo.** [SonyButton]
-     * is why: that write is acked and simply does not take. This asserts the driver
-     * really asks again — the [Replay] drains only if both exchanges happen.
+     * Confirmation comes from the read-back, never the echo ([SonyButton]'s write is acked
+     * and does not take). The [Replay] drains only if both exchanges happen.
      */
     @Test
     fun `sony confirms a switch write by reading it back`() {
@@ -287,7 +251,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** The other outcome: the device echoed the change and then did not keep it. */
+    /** The device echoed the change and then did not keep it. */
     @Test
     fun `sony contradicts a switch write the device did not keep`() {
         val d = Drivers.SonyXm4()
@@ -302,14 +266,9 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The XM4 volunteers notifications, and one of them cost a working write.**
-     * Driving `e8 02 00 01` made the device emit `17`
-     * COMMON_NTFY_UPSCALING_EFFECT as well as the `e9` that answered the write, and the
-     * `17` arrived in the *next* read's window. The driver took the last DATA frame,
-     * got a frame about something else, and reported the write — which had in fact
-     * taken — as unverifiable.
-     *
-     * The window below is the one the device really sent, byte for byte.
+     * The XM4 volunteers notifications: `e8 02 00 01` drew the `e9` answer and a `17`
+     * COMMON_NTFY_UPSCALING_EFFECT that landed in the next read's window. Taking the last
+     * DATA frame reported a working write as unverifiable. The window is the real one.
      */
     @Test
     fun `sony does not mistake a volunteered notification for its answer`() {
@@ -318,14 +277,9 @@ class DriversTest {
     }
 
     /**
-     * And what the fix actually buys, which needs the stray notification to arrive
-     * **after** the answer rather than before it: `lastOrNull` returns the `17` here
-     * and the read comes out null, where selecting the frame that answers the question
-     * returns the `e7`.
-     *
-     * **The first fixture written for this had the two the other way round**, where
-     * taking the last DATA frame already lands on the answer — so it passed with the
-     * fix removed and proved nothing. The ablation is what caught that, not review.
+     * With the stray notification after the answer, taking the last DATA frame returns
+     * the `17`; selecting by command returns the `e7`. (With the order reversed the test
+     * would pass without the fix.)
      */
     @Test
     fun `sony picks the frame that answers it, not merely the last one`() {
@@ -337,10 +291,7 @@ class DriversTest {
         )
     }
 
-    /**
-     * ✅ Focus on Voice, driven on the XM4. The three frames below are the
-     * ones that were on the wire, checksums and all.
-     */
+    /** Focus on Voice, with the frames sent to the XM4. */
     @Test
     fun `sony sets focus on voice by moving one byte of the anc frame`() {
         val d = Drivers.SonyXm4()
@@ -358,11 +309,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The regression that a read-back caught and a trusted write would not have.**
-     * Sending `AsmId.NORMAL` while the XM4 is in ANC is accepted and ignored — the tidy-up
-     * after the hardware test did exactly that and left Focus on Voice switched on. So
-     * this refuses in ANC rather than sending a frame that will be dropped, and reports
-     * the value that is actually there.
+     * `AsmId.NORMAL` sent in ANC is accepted and ignored, so the driver refuses in ANC and
+     * reports the actual value.
      */
     @Test
     fun `sony will not set focus on voice while noise cancelling is engaged`() {
@@ -376,7 +324,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** And it reads in either mode — only the write is mode-bound. */
+    /** It reads in either mode; only the write needs ambient. */
     @Test
     fun `sony reads focus on voice out of the frame it already fetches`() {
         assertEquals(
@@ -390,11 +338,7 @@ class DriversTest {
         )
     }
 
-    /**
-     * **One read, both facts.** The controller asked twice at first — once for the
-     * value and once for the mode — which is a wasted `66 02` on a device where every
-     * extra exchange is another chance to end up one window behind (#1107).
-     */
+    /** One read gives both the value and whether it can be set. */
     @Test
     fun `sony reads focus on voice and its settability from one frame`() {
         val ambient =
@@ -405,7 +349,7 @@ class DriversTest {
         assertEquals(Focus(on = true, settable = true), Drivers.SonyXm4().readFocus(ambient))
         ambient.assertDrained()
 
-        // In ANC the value is still readable; only the control goes away.
+        // In ANC the value is readable; only the control goes.
         val anc =
             Replay(
                 "3e 0c 00 00 00 00 02 66 02 76 3c" to
@@ -413,8 +357,7 @@ class DriversTest {
             )
         assertEquals(Focus(on = false, settable = false), Drivers.SonyXm4().readFocus(anc))
 
-        // ⚠ And OFF is not ambient either — `on` is false there, so the mode check
-        // cannot key on the nc byte alone.
+        // OFF is not ambient either: `on` is false, so the check cannot use the nc byte alone.
         val off =
             Replay(
                 "3e 0c 00 00 00 00 02 66 02 76 3c" to
@@ -424,12 +367,8 @@ class DriversTest {
     }
 
     /**
-     * ✅ **#1107, the fix.** The XM4 volunteers frames, and one arriving before the
-     * reply used to end the read with nothing — which is how tapping DSEE in the app
-     * reported "sent, this one cannot confirm it" for a write that had landed.
-     *
-     * Here the exchange window holds only the volunteered `17`, and the real `e7`
-     * arrives on the next read.
+     * A volunteered frame before the reply: the exchange window holds only the `17`, and
+     * the `e7` arrives on the next read.
      */
     @Test
     fun `sony reads again when a volunteered frame arrives before the answer`() {
@@ -442,9 +381,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **And it gives up.** Bounded at [Drivers.SonyXm4] EXTRA_READS — a device that
-     * has stopped answering must produce a null, not a stall, because this runs on the
-     * settings path with someone waiting.
+     * And it gives up after [Drivers.SonyXm4] EXTRA_READS: a silent device must yield
+     * null, not a stall.
      */
     @Test
     fun `sony stops reading again once its budget is spent`() {
@@ -452,42 +390,27 @@ class DriversTest {
         val t = Replay(dseeGet to stray)
         t.volunteered = List(9) { stray }
         assertNull(Drivers.SonyXm4().readSwitch(t, SonyDsee))
-        // 1 exchange + at most EXTRA_READS receives, not all nine.
+        // One exchange plus at most EXTRA_READS receives.
         assertTrue("spent ${t.sent.size} sends", t.sent.size <= 5)
     }
 
-    /**
-     * ⚠ **Every DATA frame is acked, not just the one returned.** Sony asks for one per
-     * frame; the old code acked only its chosen reply, so a volunteered notification
-     * sharing the window was left unacknowledged.
-     *
-     * **This does NOT fix the desync**, tempting as the connection is: the probe got
-     * the identical fix and still ran one behind (#1107). Acking every frame is correct
-     * because the device asks for it, and for no other reason.
-     */
+    /** Every DATA frame is acked, not just the one returned. */
     @Test
     fun `sony acks every data frame in the window`() {
-        // ⚠ Different sequence bits, as consecutive device frames really have — so the
-        // two acks are not interchangeable and a test that acked one twice would fail.
+        // Different sequence bits, as consecutive device frames have, so the two acks differ.
         val two =
             "3e 0c 00 00 00 00 04 17 00 02 00 29 3c 3e 0c 01 00 00 00 04 e7 02 00 00 fa 3c"
         val t = Replay(dseeGet to two)
         assertEquals(false, Drivers.SonyXm4().readSwitch(t, SonyDsee))
-        // the request, then one ack per DATA frame, each inverting that frame's bit
+        // The request, then one ack per DATA frame, each inverting that frame's bit.
         assertEquals(3, t.sent.size)
         assertEquals("3e 01 01 00 00 00 00 02 3c", t.sent[1])
         assertEquals(sonyAck, t.sent[2])
     }
 
     /**
-     * ✅ **A write retires what it left behind.** The XM4 answers `e8 02 …` with its own
-     * `e9`, and then volunteers `17` COMMON_NTFY_UPSCALING_EFFECT a moment later. That
-     * second frame is otherwise collected by the FIRST exchange of the settings refresh
-     * that runs next — which is how a tap leaves the device on, the switch drawn on, and
-     * the row's own label saying "off".
-     *
-     * Here the stray is delivered after the confirming read, and must be consumed AND
-     * acknowledged rather than left for the next caller.
+     * A write retires what it left behind: after `e8 02 ...` and its `e9`, the XM4 sends
+     * a `17`, which must be consumed and acked, not left for the next exchange.
      */
     @Test
     fun `sony settles the frames its write leaves in flight`() {
@@ -500,15 +423,11 @@ class DriversTest {
         t.volunteered = listOf("3e 0c 01 00 00 00 04 17 00 02 00 2a 3c")
         assertEquals(Confirmation.Confirmed, d.setSwitch(t, SonyDsee, true))
         t.assertDrained()
-        // ⚠ The stray is ACKED, not merely swallowed — the device asks for one ack per
-        // DATA frame. It is NOT what fixes the desync; see the note above.
+        // The stray is acked, not just consumed.
         assertEquals(sonyAck, t.sent.last())
     }
 
-    /**
-     * ✅ The frame the XM4 really sent, alongside Sound Connect reading
-     * **80%** on the same card at the same moment.
-     */
+    /** The frame the XM4 sent while Sound Connect showed 80%. */
     @Test
     fun `sony reads the battery it reported`() {
         val t =
@@ -520,16 +439,11 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ **`f0` is `BatteryChargingStatus.UNKNOWN` and must not read as "on battery".**
-     * The device is saying it does not know; a decoder that defaulted to false would
-     * put a confident "80%" on the card on the strength of a shrug. Same rule as
-     * [SonyAutoOff]'s unknown value byte.
-     */
+    /** `f0` is `BatteryChargingStatus.UNKNOWN`: null, not "on battery". */
     @Test
     fun `sony refuses a battery whose charging status it does not know`() {
         assertNull(SonyBattery.state(Hex.parse("110050f0")))
-        // and a level over 100, which BatteryInquiredType has no cell for
+        // A level over 100 has no cell.
         assertNull(SonyBattery.state(Hex.parse("1100ff00")))
     }
 
@@ -551,7 +465,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** Write then read back, which is the only thing that ever proved a write. */
+    /** Write, then read back. */
     @Test
     fun `jbl set confirms from a read, not from the reply`() {
         val t =
@@ -563,10 +477,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * The failure this API exists to catch: the device answers the write happily
-     * and the read-back says otherwise.
-     */
+    /** The device answers the write and the read-back says otherwise. */
     @Test
     fun `a write that did not take is contradicted, however friendly the reply`() {
         val t =
@@ -583,12 +494,8 @@ class DriversTest {
     // ---- JBL LIVE PRO 2 ----------------------------------------------------------
 
     /**
-     * Every mode this pair reports, from the bytes it sent.
-     *
-     * **The TalkThru case is the reason this driver exists.** The device was
-     * genuinely in TalkThru — confirmed by its owner's ears, after the wire had stopped
-     * being able to tell us — and it answered `31 01` *and* `32 01` together. The M2's
-     * read would have called that ANC.
+     * Every mode this pair reports, from its bytes. In TalkThru (confirmed by ear) it
+     * answers `31 01` and `32 01` together; the M2's read would call that ANC.
      */
     @Test
     fun `live pro 2 reads the status fields, not the aa 91 aggregate`() {
@@ -606,9 +513,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ The buffer can begin with somebody else's frame — the battery notification
-     * that arrives unasked. [Bes.frame] walks to the one wanted, and a reply with no
-     * `31` at all is not an answer to this question.
+     * The buffer can start with an unsolicited battery frame; [Bes.frame] skips it. A
+     * reply with no `31` is not an answer.
      */
     @Test
     fun `live pro 2 finds its field behind an unsolicited frame, and refuses without it`() {
@@ -624,11 +530,8 @@ class DriversTest {
     }
 
     /**
-     * Two setters, and which one is used per mode is measured rather than tidy.
-     *
-     * ⚠ `aa 91` cannot select ANC here and `aa 31` cannot select the ambient modes, so
-     * a driver that picked one route for all four would half-work — which is exactly
-     * what the M2's driver does on this device.
+     * Two setters, chosen per mode: `aa 91` cannot select ANC here and `aa 31` cannot
+     * select the ambient modes.
      */
     @Test
     fun `live pro 2 writes each mode with the route that moved it`() {
@@ -652,10 +555,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The device's echo is not the confirmation, and on this model it is actively
-     * misleading.** A TalkThru write is echoed back verbatim; asking `aa 91 01 11`
-     * afterwards returned "Ambient" for a state the owner could hear was TalkThru. The
-     * read that [set] confirms with has to be the status-field one.
+     * The echo is not the confirmation: a TalkThru write is echoed verbatim, but
+     * `aa 91 01 11` then read "Ambient". [set] confirms with the status-field read.
      */
     @Test
     fun `live pro 2 confirms talk thru from the status fields`() {
@@ -668,7 +569,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** The name frame is the one thing the two JBLs agree on. */
+    /** The name frame is the same on both JBLs. */
     @Test
     fun `live pro 2 reports its own name`() {
         val t =
@@ -695,7 +596,7 @@ class DriversTest {
         assertEquals("1f 03 05 02 01 01", w.sent.first())
     }
 
-    /** ⚠ The payload is <slot> 01. Reversing it is the mistake that cost a round. */
+    /** The payload is <slot> 01. */
     @Test
     fun `qc45 puts the slot before the trailing 01`() {
         val w = Replay("1f 03 05 02 00 01" to "")
@@ -705,12 +606,9 @@ class DriversTest {
 
     @Test
     fun `qc35 has three states on its own function`() {
-        // ⚠ The bytes below are LABELLED BY BOSE CONNECT, not by this repo: each
-        // mode was selected in the vendor app and `01 06` read from this side while
-        // it held that state. The previous table was `00` ANC · `01` AMBIENT ·
-        // `03` OFF and this test asserted it — self-consistently, since read and
-        // write shared the table. An oracle outside the app was the only thing that
-        // could tell them apart.
+        // The byte meanings come from Bose Connect's labels (each mode selected in the app,
+        // `01 06` read here), not from this repo; an earlier self-consistent table here was
+        // inverted.
         assertEquals(
             AncMode.OFF,
             Drivers.BoseQc35.read(Replay("01 06 01 00" to "01 06 03 02 00 0b")),
@@ -727,8 +625,8 @@ class DriversTest {
 
     @Test
     fun `qc35 writes the byte the vendor app writes for each mode`() {
-        // The other half of the same table. A read test alone cannot catch an
-        // inverted map when write shares it — both were wrong together for months.
+        // The write half of the same table: a read test alone cannot catch an inverted map
+        // that write shares.
         val table = listOf(AncMode.OFF to "00", AncMode.ANC to "01", AncMode.ANC_LOW to "03")
         for ((mode, byte) in table) {
             val w = Replay("01 06 02 01 $byte" to "01 06 03 02 $byte 0b")
@@ -739,8 +637,7 @@ class DriversTest {
 
     @Test
     fun `qc35 offers no pass-through mode`() {
-        // The device has none: Bose Connect's three rows are High, Low and Off.
-        // AMBIENT in this driver's table was a mode the hardware does not have.
+        // The QC35 has no ambient: Bose Connect's three rows are High, Low and Off.
         assertFalse(AncMode.AMBIENT in Drivers.BoseQc35.modes)
         assertFalse(AncMode.TALK_THRU in Drivers.BoseQc35.modes)
     }
@@ -758,7 +655,7 @@ class DriversTest {
         aware.assertDrained()
     }
 
-    /** The checksum rule, checked against both captured frames. */
+    /** The checksum rule, against both captured frames. */
     @Test
     fun `jlab checksum is the sum of the preceding bytes`() {
         assertEquals(
@@ -773,11 +670,8 @@ class DriversTest {
     }
 
     /**
-     * ✅ **The read, found.** Frames captured from `com.jlab.app` opening
-     * cold with the device in each state, then driven from this code.
-     *
-     * ⚠ **The mode is the seventh byte.** The two after it read `04 04` in either
-     * ANC mode and `00 00` with ANC off, so they are not a constant to key on.
+     * The read, from frames captured from `com.jlab.app` cold-started in each state, then
+     * sent from this code. The mode is the seventh byte; the two after it vary.
      */
     @Test
     fun `jlab reads back each of its three modes`() {
@@ -797,9 +691,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The `47` reply is not the answer, and this is why the read matters.** A
-     * mode that does not exist draws the identical `47`, so a write is confirmed by
-     * reading the state back and never by what the write returned.
+     * The `47` reply is the same for a nonexistent mode, so a write is confirmed by
+     * reading back.
      */
     @Test
     fun `a jlab write is confirmed by the read, not by its own reply`() {
@@ -812,7 +705,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** And a write the device ignored is now catchable rather than invisible. */
+    /** A write the device ignored is caught. */
     @Test
     fun `a jlab write that did not take is contradicted`() {
         val t =
@@ -826,7 +719,7 @@ class DriversTest {
         )
     }
 
-    /** Off is `00` and was measured only once a read existed to check it with. */
+    /** Off is `00`, checked with a read. */
     @Test
     fun `jlab off is a real mode now that it can be read back`() {
         assertTrue(AncMode.OFF in Drivers.JLabQcy.modes)
@@ -838,7 +731,7 @@ class DriversTest {
         assertEquals(Confirmation.Confirmed, Drivers.JLabQcy.set(t, AncMode.OFF))
     }
 
-    /** An unknown mode byte reads as "not understood", not as the nearest match. */
+    /** An unknown mode byte reads as not understood, not the nearest match. */
     @Test
     fun `an unexercised jlab mode byte decodes to null`() {
         val t = Replay("c0 ff 00 44 00 00 01 00 04" to "00 ff 01 45 03 00 07 04 04 00 55 00")
@@ -846,12 +739,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The sequence bit alternates, and a repeat is silently discarded.** Two
-     * frames with the same one make the device treat the second as a
-     * retransmission; the read then returns nothing and the screen says "reports no
-     * mode", which is what a device with genuinely no read command says. A
-     * hard-coded 00 survived every single-question session and broke the moment an
-     * opener was put in front of the read.
+     * The sequence bit alternates; a repeated bit makes the device discard the frame as
+     * a retransmission, and the read returns nothing.
      */
     @Test
     fun `sony alternates its sequence bit across a session`() {
@@ -867,12 +756,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ The regression this exists for. Without the opener the Sony answers a bare
-     * ACK, which the driver reports as "no mode" — indistinguishable on screen from
-     * the JLab, which genuinely has no read. It survived every earlier test because
-     * the link was always one the probe had already opened a session on.
-     */
+    /** Without the opener the Sony answers a bare ACK, read as "no mode". */
     @Test
     fun `sony opens a session before it asks anything`() {
         val t =
@@ -882,13 +766,8 @@ class DriversTest {
     }
 
     /**
-     * **Both Bose models open one too.** This test asserted that
-     * nobody but Sony did, on the reasoning that an opener costs a round trip nothing
-     * needs — and a QC35 spent an afternoon reporting itself unreadable because of it.
-     * That afternoon a fresh socket answered no `01 xx` read at all until a block-`00`
-     * read had been sent; the same device answered without one, so the
-     * opener is kept for being cheap rather than for being known necessary. See
-     * `Registry.wakeBose` and #1232.
+     * Both Bose models send an opener too: a QC35 sometimes answers no `01 xx` read until
+     * a block-`00` read is sent. Kept because it is cheap ([Registry.wakeBose]).
      */
     @Test
     fun `both bose models open a session before they ask anything`() {
@@ -899,7 +778,7 @@ class DriversTest {
         }
     }
 
-    /** The two that genuinely need no opener, where one would cost a round trip. */
+    /** The two that need no opener. */
     @Test
     fun `the other drivers need no opener`() {
         for (d in listOf(Drivers.JblBes, Drivers.JLabQcy)) {
@@ -911,16 +790,10 @@ class DriversTest {
 
     // ---- the name the device holds ---------------------------------------------
 
-    /**
-     * The point of asking at all. Android's bonded record for this phone's QC35
-     * is "LE-the user Headphon" — the LE advertisement's truncation — while the
-     * headphones report the name their owner actually set.
-     */
+    /** The name the headphones hold, not Android's bonded record. */
     @Test
     fun `bose reports the name its owner gave it`() {
-        // The real reply, read off the QC35: length 0x12 covers a leading 00 and
-        // then seventeen characters. An invented fixture without that byte passed
-        // against a parser that was wrong on the device.
+        // The real QC35 reply: length 0x12 covers a leading 00 and seventeen characters.
         val t =
             Replay(
                 "01 02 01 00" to
@@ -935,7 +808,7 @@ class DriversTest {
         assertNull(Drivers.BoseQc45.name(Replay("01 02 01 00" to "")))
     }
 
-    /** The JBL puts its name first in the device-info reply, NUL-terminated. */
+    /** The JBL's name comes first in the device-info reply, NUL-terminated. */
     @Test
     fun `jbl reports its name from the device info reply`() {
         val t =
@@ -946,7 +819,7 @@ class DriversTest {
         assertEquals("JBL TOUR ONE M2", Drivers.JblBes.name(t))
     }
 
-    /** Devices that will not say so are honest about it rather than inventing one. */
+    /** Devices that will not say return null. */
     @Test
     fun `a driver with no name command returns null`() {
         assertNull(Drivers.JLabQcy.name(Replay()))
@@ -963,11 +836,8 @@ class DriversTest {
     }
 
     /**
-     * **TALK_THRU is claimed by exactly one driver, and only since it was driven.**
-     * This test used to assert that *nobody* claimed it, as a guard against naming a
-     * mode from a vendor's UI without ever sending it. It was then sent to
-     * the JBL and confirmed against that app's own selector, so the guard is now
-     * "only the device it was proved on" rather than "nobody".
+     * TALK_THRU is claimed by only the driver it was tested on (the JBL, confirmed
+     * against its app's selector).
      */
     @Test
     fun `only the driver it was proved on claims talk thru`() {
@@ -987,25 +857,10 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **A driver must not REPORT a mode it cannot be ASKED for.**
-     *
-     * The JBL offered no OFF for a week and no test could tell, because every check
-     * on it asked whether a mode it *does* offer round-trips — and absence is not a
-     * frame. [Drivers.JblBes.read] decoded the all-zero reply as [AncMode.OFF] the
-     * whole time, so the card could draw "off" as the current state with no chip to
-     * return to it.
-     *
-     * **The obvious test is the wrong one**, and writing it is how this arrived at
-     * the right one: *"every driver offers OFF"* fails on the **QC45**, which
-     * genuinely has none — its ANC is a slot table of Quiet and Aware, and Bose Music
-     * offers no way to stop it either. That test would have asserted a claim about
-     * hardware that is false, which is worse than the bug it was chasing.
-     *
-     * So the invariant is the asymmetry itself, over every state each device is known
-     * to report. It holds for the QC45 (whose [Drivers.BoseQc45.read] cannot return
-     * OFF) and would have failed on the JBL. The fixtures are the captured ones
-     * used above; a mode reachable only by a reply nobody has seen is out of scope
-     * here, as it is everywhere else in this file.
+     * A driver must not report a mode it cannot be asked for. Not "every driver offers
+     * OFF": the QC45 has none. The invariant is that every state a device is known to
+     * report is in its offered modes, over the captured fixtures. The JBL once read OFF
+     * without offering it.
      */
     @Test
     fun `no driver reports a mode it does not offer`() {
@@ -1035,7 +890,7 @@ class DriversTest {
                     "aa 91 01 11" to "aa 91 07 12 01 00 02 00 03 01",
                     AncMode.TALK_THRU,
                 ),
-                // The state that once had nothing to return to it.
+                // The state that once had no chip.
                 Triple(
                     Drivers.JblBes,
                     "aa 91 01 11" to "aa 91 07 12 01 00 02 00 03 00",
@@ -1059,12 +914,11 @@ class DriversTest {
             )
         for ((driver, exchange, mode) in states) {
             val what = "${driver.javaClass.simpleName} on ${exchange.second}"
-            // The fixture has to still decode, or the second assertion proves nothing.
+            // The fixture must still decode, or the second assertion proves nothing.
             assertEquals(what, mode, driver.read(Replay(exchange)))
             assertTrue("$what reports $mode and does not offer it", mode in driver.modes)
         }
-        // ⚠ Sony carries per-session sequence state, so it needs a driver of its own
-        // rather than a shared one — the same reason the read tests above build one.
+        // Sony needs its own driver: per-session sequence state.
         for (fixture in listOf(sonyOff to AncMode.OFF, sonyAnc to AncMode.ANC)) {
             val driver = Drivers.SonyXm4()
             assertEquals(fixture.second, driver.read(Replay(sonyReadRequest to fixture.first)))
@@ -1073,15 +927,10 @@ class DriversTest {
     }
 
     /**
-     * The frame that will go on the wire for OFF, asserted before it is sent.
-     *
-     * **There are two candidate writers and this is the cheaper one.** The vendor
-     * app sends `aa 91 01 13` (`genSetANCModeOFF`, named in the SDK); ours sets all
-     * three TLV slots to zero through the same sub-op `10` every other mode uses.
-     * Both are plausible and only the device settles it — and a refusal here looks
-     * like every other refusal on this protocol: an ack, and the old state on
-     * read-back. Which is why [Drivers.JblBes.write] confirms with a real `aa 91 01 11`
-     * rather than with the reply.
+     * The OFF frame, before it is sent. The vendor app sends `aa 91 01 13`
+     * (`genSetANCModeOFF`); this sets all three TLV slots to zero via sub-op `10`, like
+     * every other mode. A refusal would look like an ack and the old state, which is why
+     * [Drivers.JblBes.write] is confirmed with `aa 91 01 11`.
      */
     @Test
     fun `jbl writes off as three zero slots`() {
@@ -1094,12 +943,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * **The JBL once reported TalkThru as OFF.** [Drivers.JblBes.read]
-     * checked the first two TLV slots and fell through to OFF, so a mode the device
-     * was really in rendered as the one state it cannot be put into from here — and
-     * nothing noticed, because nothing had ever set the third slot.
-     */
+    /** TalkThru reads as TalkThru, not OFF (the read once checked only the first two slots). */
     @Test
     fun `jbl reads talk thru rather than falling through to off`() {
         val talk = Replay("aa 91 01 11" to "aa 91 07 12 01 00 02 00 03 01")
@@ -1109,7 +953,7 @@ class DriversTest {
         assertEquals(AncMode.OFF, Drivers.JblBes.read(off))
     }
 
-    /** The frame that was driven, byte for byte. */
+    /** The frame that was sent, byte for byte. */
     @Test
     fun `jbl writes talk thru into the third slot`() {
         val t =
@@ -1122,12 +966,8 @@ class DriversTest {
     }
 
     /**
-     * The two named `aa b1` keys, read twice a week apart, byte-identically.
-     *
-     * ⚠ **The key is checked on the way BACK, not assumed from the way out.** Replies on
-     * this command arrive concatenated — key `03`'s status once came glued to an
-     * unsolicited `aa 25` battery frame — so a reader that took "the value after the
-     * operator" would answer about whatever arrived first.
+     * The two named `aa b1` keys, as read twice a week apart. The key is checked in the
+     * reply: replies arrive concatenated with other frames.
      */
     @Test
     fun `jbl reads le audio and auracast by key`() {
@@ -1142,9 +982,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ A reply about ANOTHER key is not an answer, and must not be read as `false`.
-     * `aa b1` answers about the first key asked, so a caller that pipelined two gets
-     * would otherwise see the second one as "off" rather than as "no answer".
+     * A reply about another key is no answer, not `false` (`aa b1` answers only the first
+     * key asked).
      */
     @Test
     fun `jbl feature read returns null when the reply names a different key`() {
@@ -1154,15 +993,9 @@ class DriversTest {
     }
 
     /**
-     * **#1154: a reply preceded by an unsolicited battery frame.**
-     *
-     * `Gatt.collect` concatenates everything in the window, and this device volunteers
-     * `aa 25` every ten seconds — 8 of 64 getters carried one. Those all
-     * decoded because it arrived AFTER. This is the same event arriving FIRST, which put
-     * offset 0 on someone else's frame and made a settings row vanish.
-     *
-     * The decoder is unchanged and still returns null for that buffer — correctly. What
-     * changed is that the driver no longer hands it the wrong offset.
+     * A reply preceded by an unsolicited battery frame (`aa 25` every ten seconds; in 8 of
+     * 64 reads it came after the reply). The decoder still returns null for the whole
+     * buffer; the driver now finds the right offset.
      */
     @Test
     fun `a reply behind an unsolicited battery frame is still found`() {
@@ -1176,11 +1009,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ **The trailing case must not regress**, and it is the one actually measured: the
-     * battery frame arrives after the answer, offset 0 is already right, and the decoder
-     * ignores what follows. This path must not start skipping.
-     */
+    /** The battery frame after the answer, the measured case: offset 0 is already right. */
     @Test
     fun `a reply followed by a battery frame decodes from offset zero`() {
         val t =
@@ -1193,9 +1022,7 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **A buffer with nothing for us in it stays null.** The skip must not wander into a
-     * payload and find a byte pair that looks like the frame it wants — reporting a value
-     * the device never sent is far worse than the missing row this fixes.
+     * A buffer with nothing for us stays null: the skip must not find a false match in a payload.
      */
     @Test
     fun `a buffer holding only another frame is still nothing`() {
@@ -1204,7 +1031,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** The ordinary case: the device takes the action and reports it back. */
+    /** The device takes the action and reports it. */
     @Test
     fun `a gesture write the device accepts needs one frame`() {
         val t = Replay("aa 77 03 00 0a 06" to "aa 77 03 02 0a 06")
@@ -1221,12 +1048,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **THE CASE THIS WHOLE DESIGN EXISTS FOR.** The device answers a refused action
-     * with `<gesture> 00` — a well-formed status frame saying the binding is now EMPTY.
-     * So the second write is not a retry or a nicety; without it the owner's working
-     * button is gone, and the reply that destroyed it looks exactly like a success.
-     *
-     * The left button refuses `07` ANC while taking `0c` ANC-off, measured.
+     * A refused action comes back as `<gesture> 00`, clearing the binding, so the driver
+     * writes the old one back. The left button refuses `07` ANC and takes `0c` ANC-off.
      */
     @Test
     fun `a refused action is put back and reported`() {
@@ -1248,11 +1071,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The restore is BELIEVED FROM ITS OWN FRAME, not assumed to have worked.** Here
-     * the device declines it too and the binding really is lost — the one outcome that
-     * has to reach the owner as a problem rather than a shrug. Never observed; the
-     * restore goes down the same path that just refused a write, so it cannot be assumed
-     * away.
+     * The restore is judged from its own frame. Here it is refused too and the binding is
+     * lost, which must be reported as a problem. Never observed.
      */
     @Test
     fun `a restore that is also refused is reported as lost`() {
@@ -1273,11 +1093,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ **An empty slot costs ONE frame, not two.** Writing NONE over NONE would spend a
-     * write to reach the state the device is already in — on a command where every write
-     * is a chance to be refused.
-     */
+    /** An empty slot costs one frame: writing NONE over NONE would be pointless. */
     @Test
     fun `a refusal on an unassigned control writes nothing back`() {
         val t = Replay("aa 77 03 00 08 07" to "aa 77 03 02 08 00")
@@ -1293,10 +1109,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ Asking for NONE is a real request, and it must not be read as a refusal — the
-     * wire event is identical. Only what was ASKED separates them.
-     */
+    /** Asking for NONE is a real request, not a refusal, though the wire event is identical. */
     @Test
     fun `clearing a control on purpose is not a refusal`() {
         val t = Replay("aa 77 03 00 06 00" to "aa 77 03 02 06 00")
@@ -1313,10 +1126,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **Pins that the driver sends the byte, not just that the constant is right.**
-     * The frame is three bytes and the command sits two away from `aa 95` factory
-     * reset, so what actually leaves the transport is the thing worth asserting —
-     * and it is the one write on this device that cannot be checked by reading back.
+     * Pins what leaves the transport: the frame is three bytes, two values from `aa 95`
+     * factory reset, and cannot be checked by reading back.
      */
     @Test
     fun `jbl power off sends aa 97 00 and nothing else`() {
@@ -1325,7 +1136,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /** 20:38:39, right after the write that turned it on. */
+    /** Right after the write that turned it on. */
     @Test
     fun `jbl reads its auto power off`() {
         val t = Replay("aa 21 01 33" to "aa 22 04 33 01 1e 00")
@@ -1334,12 +1145,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The write's own reply is an ack and is not consulted.**
-     *
-     * `aa 00 02 33 00` says the frame arrived. Here the device is made to lie — it
-     * acks and then reports the setting unchanged — and the driver must return what
-     * the re-read said, not what the ack implied. This is the shape of the mistake
-     * that `Confirmation` exists for.
+     * The ack `aa 00 02 33 00` is not consulted: here the device acks and reports the
+     * setting unchanged, and the driver must return the re-read.
      */
     @Test
     fun `jbl auto power off is believed from the re-read, not the ack`() {
@@ -1354,12 +1161,9 @@ class DriversTest {
     }
 
     /**
-     * The curve write reads first, sends the app's frame, and re-reads.
-     *
-     * ⚠ **The read up front is not a spare round trip.** [JblEq.set] copies thirteen
-     * unexplained bytes out of that reply, so dropping it would mean inventing them —
-     * and the assertion below is that what went out is the vendor app's frame, which
-     * is only true because they were copied.
+     * The curve write reads first, sends the app's frame, and re-reads. The read supplies
+     * the thirteen undecoded bytes [JblEq.set] copies, which is why the frame sent matches
+     * the app's.
      */
     @Test
     fun `jbl writes a curve built from the frame it just read`() {
@@ -1377,12 +1181,9 @@ class DriversTest {
     // ---- Bose QC45, block 01 -----------------------------------------------------
 
     /**
-     * `01 01 05 00` on the QC45, read — the whole reply, unedited.
-     *
-     * ⚠ **This is the device enumerating itself**, which is the evidence that the four
-     * settings below are the QC35's and not merely shaped like them. Ten functions come
-     * back: `02` name, `03` voice prompts, `04` standby, `05` the ANC level, `07` EQ,
-     * `09` the action button, `0a` multipoint, `0b` self voice, `0c` and `0e` undecoded.
+     * `01 01 05 00` on the QC45: the whole reply. The device lists ten functions: `02` name,
+     * `03` voice prompts, `04` standby, `05` ANC level, `07` EQ, `09` action button, `0a`
+     * multipoint, `0b` self voice, `0c` and `0e` undecoded.
      */
     private val qc45All =
         "01 01 07 00 " +
@@ -1407,19 +1208,14 @@ class DriversTest {
         assertEquals(SidetoneLevel.MEDIUM, all.sidetone)
         assertEquals(true, all.voicePrompts)
         assertEquals(BoseVoicePromptLanguage.US_ENGLISH, all.promptLanguage)
-        // ⚠ The name comes back in the SAME reply, so the card needs no second ask —
-        // and it is the device's own, not the bonded record the card header shows.
+        // The name is in the same reply, and it is the device's own.
         assertEquals("Example Bose QC45", all.name)
     }
 
     /**
-     * **The three the card used to ask for again, one exchange each.**
-     *
-     * Every value here was read individually from the same device minutes before the
-     * capture above and came back byte-for-byte identical — `01 07 03 0c f6 0a 00 00 …`,
-     * `01 09 03 0b 80 09 03 00 01 …`, `01 0a 03 01 06`. That comparison is what makes
-     * folding them in a measurement rather than an assumption: two functions on these
-     * models already mean different things by the same number.
+     * Tone, button and multipoint from GET_ALL. Each matched its individual read
+     * (`01 07 03 0c f6 0a 00 00 ...`, `01 09 03 0b 80 09 03 00 01 ...`, `01 0a 03 01 06`)
+     * from the same device minutes earlier.
      */
     @Test
     fun `GET_ALL also carries the tone, the button and multipoint`() {
@@ -1429,11 +1225,7 @@ class DriversTest {
         assertEquals(false, all.multipoint)
     }
 
-    /**
-     * ⚠ **The languages are asserted as a LIST, not a count.** Eight of anything would
-     * pass a count, and the bit order within the mask is the thing most likely to be
-     * wrong — read the other way round it yields a plausible set of the wrong languages.
-     */
+    /** The languages as a list, not a count: the mask's bit order is what can be wrong. */
     @Test
     fun `the QC45 names the eight languages it will speak`() {
         val all = Drivers.BoseQc45.readAll(Replay("01 01 05 00" to qc45All))!!
@@ -1453,11 +1245,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **A real `01 03` change draws no reply, so the write is SENT and never awaited.**
-     * Measured on the QC45 over one socket: the byte it already holds answers a Status in
-     * about a millisecond, a different byte answers nothing and applies the change. An
-     * `exchange` here would sit out the transport's entire window on every switch press
-     * and then confirm from a reply that never came.
+     * A real `01 03` change draws no reply, so the write is sent, not exchanged: on the
+     * QC45 the current byte answers at once, a different byte answers nothing.
      */
     @Test
     fun `a voice-prompt change is sent rather than exchanged, and confirmed by a Get`() {
@@ -1474,11 +1263,7 @@ class DriversTest {
         )
     }
 
-    /**
-     * ⚠ **The no-op is what makes the send-and-do-not-wait safe.** The one case the
-     * device does answer is a write of the byte it already holds — so not writing it
-     * leaves nothing in the socket for the next exchange to mistake for its own reply.
-     */
+    /** A no-op is not written, so no unexpected reply is left in the socket. */
     @Test
     fun `asking for the state the device already holds writes nothing at all`() {
         val t = Replay("01 03 01 00" to "01 03 03 07 a1 00 01 81 5e 00 00")
@@ -1487,7 +1272,7 @@ class DriversTest {
         assertEquals(listOf("01 03 01 00"), t.sent)
     }
 
-    /** The other half of the byte moves; the switch and the undecoded bits do not. */
+    /** The language changes; the switch and the undecoded bits do not. */
     @Test
     fun `a language change carries the switch and the bits nobody has decoded`() {
         val t =
@@ -1503,11 +1288,8 @@ class DriversTest {
     }
 
     /**
-     * ⚠ **The confirming Get is not instant, and asking at once reads the state from
-     * BEFORE the write.** Driven through the app on a QC45: both directions came back
-     * with the byte held a millisecond earlier, so a toggle that had worked was reported
-     * to the owner as "this pair refused that" — while the card's own later refresh drew
-     * the new value directly beneath that message.
+     * The confirming Get waits: asked at once on a QC45, it returns the byte from before
+     * the write.
      */
     @Test
     fun `a Get that still shows the old byte is asked again rather than believed`() {
@@ -1522,10 +1304,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ **Bounded, because a refusal and a slow apply look identical from here.** Waiting
-     * until the byte changes would hang on exactly the case that most needs reporting.
-     */
+    /** Bounded: a refusal and a slow change look the same. */
     @Test
     fun `a change that never appears is reported as it stands rather than waited on`() {
         val on = "01 03 03 07 a1 00 01 81 5e 00 00"
@@ -1535,11 +1314,7 @@ class DriversTest {
         t.assertDrained()
     }
 
-    /**
-     * ⚠ **The confirming Get walks the frames.** Reading its buffer as a single frame
-     * was the shape this code had, and it works only while nothing else is in flight —
-     * which a write that may or may not answer is precisely the way to break.
-     */
+    /** The confirming Get walks the frames: a write may or may not have left a reply. */
     @Test
     fun `the confirming read steps over a frame that is not its own`() {
         val t =

@@ -1,40 +1,24 @@
 #!/usr/bin/env python3
 """Drive a vendor headphone app through its own rows, for a protocol capture.
 
-The method is `docs/captures.md`: every change is followed immediately by its
-inverse, so the differing bytes are the field and nothing is left moved. Each line
-printed here becomes a row of the timeline that labels the capture — without it a
-snoop log is a haystack.
+The method is in `docs/captures.md`: every change is followed at once by its inverse,
+so the differing bytes are the field and nothing is left changed. Each printed line
+becomes a row of the timeline that labels the capture.
 
-⚠ **This is the device-agnostic half, and the reason it exists is a measured cost.**
-A session hand-rolled `adb shell input tap` roughly forty times against coordinates
-re-derived by hand, to drive Bose Connect through launch → gear → row → option →
-force-stop → read the wire. One restore silently did not take, which is what a blind
-tap looks like, and where it landed cannot be established after the fact. A second
-vendor app was the moment to stop copying the first one's driver.
+This is the device-independent half; a caller supplies the package, its screen map and
+its groups, then calls [run] (see `drive_jbl.py`). Use it instead of hand-typed
+`adb shell input tap`, which has driven the wrong app and tapped the wrong row.
 
-⚠ **The four faults this driving method exists to prevent** — every one of them
-reached a phone, and every one is a check that did not exist:
+What it checks, because each has gone wrong:
 
-  1. A tap on a row clipped by the header could hand back the NEIGHBOUR's switch —
-     the wrong setting moving while the log printed the label that was asked for.
-  2. Our own app holds the headphones' LE GATT link, which takes ONE client. While it
-     did, the vendor app greyed out and every tap landed on a dead UI, so nothing
-     reached the wire — indistinguishable in the capture from a control the app keeps
-     to itself.
-  3. A run that aborted between a change and its inverse left the setting changed.
-  4. ⚠ **It never checked WHICH APP was in front.** A whole run drove the agent
-     console: `uiautomator dump` returns the FOCUSED window, the vendor app was not
-     even launched, and the readiness check — "is a battery percentage on screen" —
-     matched something else entirely. Ten minutes of swiping a chat transcript.
-
-⚠ **Fault #4 was committed AGAIN on 2026-08-26**, by a session that drove a vendor
-app with `input tap` instead of reaching for this. A tool that exists and is not
-reached for is worth as much as one that does not exist, so the vendor-app drive loop
-goes through here the way wire writes go through the probe.
-
-A caller supplies the package, its screen map and its groups, then calls [run]. See
-`drive_jbl.py` for the shape.
+  1. A tap on a row clipped by the header can hit the neighbour's switch, so rows near
+     an edge are scrolled clear first.
+  2. Our own app holds the headphones' single LE GATT link; while it does, the vendor
+     app is greyed out and taps reach nothing. Preflight releases it.
+  3. A run that aborts between a change and its inverse leaves the setting changed, so
+     every touched switch is re-read at the end.
+  4. The focused app is checked before every dump and tap: `uiautomator dump` returns
+     whatever window has focus.
 """
 
 from __future__ import annotations
@@ -51,29 +35,27 @@ from typing import Callable, Iterator
 
 OURS = "org.xinutec.volume"
 
-# ⚠ A row too near an edge is REFUSED rather than tapped. The switch belonging to a
-# label is found by vertical overlap, and a clipped band overlaps the next row.
+# A row too near an edge is not tapped: a label's switch is found by vertical overlap,
+# and a clipped band overlaps the next row.
 SAFE_TOP = 380
 SAFE_BOTTOM = 2200
 
-# ⚠ One swipe's travel, capped so a long move is several short ones. A single big
-# swipe is read as a FLING and carries well past where it was aimed, which is a
-# scroll that cannot be aimed at all.
+# One swipe's maximum travel; a long move is several swipes, since a big one flings.
 MAX_SWIPE = 800
 
-# How far above its label a segmented tile may sit. Measured at 11 px; the next
-# card's tiles are hundreds away. See [tile_for] for what an unbounded search cost.
+# How far above its label a segmented tile may be. Measured 11 px; the next card's
+# tiles are hundreds away ([tile_for]).
 TILE_GAP = 60
 
 REMOTE_DUMP = "/sdcard/window_dump.xml"
 
-# ⚠ The device policy's `maximumTimeToUnlock` on this phone. Writing more than this to
-# `screen_off_timeout` is accepted, reads back, and does nothing. See [screen_timeout].
+# This phone's device-policy `maximumTimeToUnlock`; more is accepted but has no effect
+# ([screen_timeout]).
 POLICY_MAX_MS = "300000"
 
 
 class NotInVendorApp(RuntimeError):
-    """The foreground app is not the one we mean to drive."""
+    """The foreground app is not the one being driven."""
 
 
 _SERIAL: str | None = None
@@ -82,15 +64,9 @@ _SERIAL: str | None = None
 def adb_target() -> list[str]:
     """The `-s <serial>` this run drives, resolved once.
 
-    ⚠⚠ **A bare `adb` DRIVES NOTHING when two phones are attached**, and on this Mac the
-    second one is a Pixel 5 that shares no bonded headphones. Every call here then fails
-    with `more than one device/emulator` — which reads as a broken script rather than as a
-    second transport. Measured 2026-09-03, when the Pixel 5 came online mid-session and
-    `drive_bose.py` would have failed on its first call.
-
-    ⚠ **Two attached devices is an ERROR, not a guess.** Picking arbitrarily would drive
-    the wrong phone. `probe.sh` has taken this position since 2026-08-24 and this now
-    matches it, including the environment variable that resolves it.
+        With two phones attached a bare `adb` fails ("more than one device/emulator"), and
+        picking one could drive the wrong phone, so two attached devices is an error unless
+        the environment variable names one (as in `probe.sh`).
     """
     global _SERIAL
     if _SERIAL is None:
@@ -101,10 +77,7 @@ def adb_target() -> list[str]:
             listing = subprocess.run(
                 ["adb", "devices"], capture_output=True, text=True, check=False
             ).stdout
-            # ⚠ `parts[1] == "device"` is load-bearing: the header line has no second
-            # field, and a phone can be listed `offline` or `unauthorized` — neither can
-            # be driven, and treating one as usable turns a plug-in problem into a
-            # protocol mystery.
+            # Only "device" entries count: not the header line, `offline` or `unauthorized`.
             ready = [
                 parts[0]
                 for parts in (line.split() for line in listing.splitlines())
@@ -143,11 +116,7 @@ def focused_package() -> str:
 
 
 def focused_activity() -> str:
-    """The focused activity's short name, or "" — for reporting a navigation landed.
-
-    ⚠ A screen change is the only evidence [Driver.enter] can offer. A setting can be
-    read back and proved; a tap that opens a screen cannot, so say where it went.
-    """
+    """The focused activity's short name, or "", to report where a navigation landed."""
     dump = adb("shell", "dumpsys", "window", check=False)
     found = re.search(r"mCurrentFocus=Window\{\S+ \S+ [^/}]+/(\S+?)\}", dump)
     return found.group(1).rsplit(".", 1)[-1] if found else ""
@@ -156,24 +125,12 @@ def focused_activity() -> str:
 def screen_timeout(value: str | None = None) -> str:
     """Read, or set, the display sleep in milliseconds.
 
-    ⚠ **A run can put the phone to sleep and then wait for it to wake.** `dumpsys` and
-    `uiautomator dump` are not touches, so preflight's poll loop — two minutes of
-    reading and no tapping — lets the idle timer run out. On 2026-08-17 the last tap
-    was 10:49:05, the screen went dark at 10:54 on a five-minute timeout, and preflight
-    spent its full budget waiting for an app it had itself sent to the lock screen,
-    then reported "never came up focused and connected". The device was fine.
+        A long poll without touches lets the screen sleep (`dumpsys` and `uiautomator dump`
+        are not touches). Values above the device policy's maximum are stored and read back
+        but silently capped: this phone's `maximumTimeToUnlock` is 300000, so five minutes is
+        the most a run gets. Check with:
 
-    ⚠⚠ **AND THE FIX FOR THAT DID NOT WORK — a value above the device policy's maximum
-    is SILENTLY CAPPED.** This phone carries `maximumTimeToUnlock=300000`, so the old
-    `1800000` was stored, read back as `1800000` by `settings get`, and still let the
-    display sleep at five minutes. The setting agreeing with what was written is not
-    evidence that it applies. Check the real ceiling with:
-
-        adb shell dumpsys device_policy | grep -i maximumTimeToUnlock
-
-    So five minutes is the most this can buy, and a run that goes longer than that
-    without a touch WILL still sleep. The only real wake lock on this phone is the
-    split-screen agent console.
+            adb shell dumpsys device_policy | grep -i maximumTimeToUnlock
     """
     if value is None:
         return adb("shell", "settings", "get", "system", "screen_off_timeout", check=False).strip()
@@ -182,31 +139,27 @@ def screen_timeout(value: str | None = None) -> str:
 
 
 def wake() -> None:
-    """Get the screen lit and the shade out of the way. Safe to repeat."""
+    """Light the screen and close the shade. Safe to repeat."""
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False)
     adb("shell", "cmd", "statusbar", "collapse", check=False)
 
 
 def locked() -> bool:
-    """Is the keyguard up?
+    """Whether the keyguard is up.
 
-    ⚠ **Distinguish "the app is not ready yet" from "nothing can happen at all".**
-    A locked phone focuses `NotificationShade`, so every check preflight makes reads
-    exactly like an app that is slow to connect — and it waited the full two minutes
-    twice before reporting `jbl.stc.com never came up focused and connected`, which
-    named the wrong thing entirely. Waiting cannot fix this one and neither can the
-    driver: clearing a keyguard means the user's credential, which this does not touch.
+        A locked phone focuses `NotificationShade`, which otherwise looks like an app that is
+        slow to connect. Waiting cannot fix it, and unlocking needs the user's credential,
+        which this does not touch.
     """
     return "isKeyguardShowing=true" in adb("shell", "dumpsys", "window", check=False)
 
 
 def require_vendor() -> None:
-    """⚠ **The check whose absence drove a whole run into the wrong app.**
+    """Raise unless the vendor app is in front.
 
-    Called before every dump and every tap rather than once at the start, because
-    the foreground can change underneath a long run — a notification, a crash, our
-    own app being relaunched — and every action after that point is both useless
-    and, in an app that can act, potentially harmful.
+        Called before every dump and tap: the foreground can change during a run (a
+        notification, a crash, our app relaunching), and actions after that are wrong or
+        harmful.
     """
     front = focused_package()
     if front != VENDOR:
@@ -223,15 +176,11 @@ class Node:
     checkable: bool
     checked: bool
     clickable: bool
-    # ⚠ **An affordance with EMPTY text is invisible to the whole label layer.** Bose
-    # Connect's landing screen carries every control this way — the settings gear is
-    # `content-desc="Settings"` with `text=""` — so a driver matching on text scrolls a
-    # screen it structurally cannot see. Measured 2026-08-30.
+        # Controls with empty text are invisible to label matching (Bose Connect's gear is
+        # `content-desc="Settings"`, `text=""`).
     desc: str = ""
-    # ⚠ **Kept because a HAZARD is identified by widget, not by screen name.** The
-    # scroll guard keys on this: Sony's equaliser is a custom `eq_graph` that takes a
-    # drag, and the word "Equalizer" also names an ordinary row in the settings list
-    # where scrolling is perfectly safe. Matching the title would refuse both.
+        # Kept because hazards are identified by widget: Sony's draggable equaliser is
+        # `eq_graph`, while "Equalizer" is also a normal settings row.
     rid: str = ""
 
     @property
@@ -244,23 +193,11 @@ class Node:
 
     @property
     def off_by(self) -> int:
-        """How far to scroll to bring this row to the MIDDLE of the safe band, signed.
+        """How far to scroll to bring this row to the middle of the safe band, signed.
 
-        Positive means the row is below the band and the list must come UP.
-
-        ⚠ **This is the number [Driver.show] used to throw away.** It found the row,
-        saw `clipped`, and then nudged a blind 600 px — up to forty times, which is
-        two and a half minutes of scrolling to place a row it had already located.
-        Knowing where something is and still searching for it is the waste here.
-
-        ⚠ **Aim for the middle, not for the edge.** Asking for exactly the overhang is
-        the obvious rule and it does not work: a row hanging 60 px past the bottom asks
-        for a 60 px swipe, which is at or under the system's touch slop, so the list
-        does not move at all — and since it moved *slightly* or not at all, the
-        end-of-travel check does not fire either and the loop creeps through all twenty
-        steps. That is what `'Low' never came up clear of the edges` was, for a row
-        sitting a finger's width off the bottom of a list that scrolls perfectly well.
-        Targeting the centre turns every correction into a decisive scroll.
+                Positive means the row is below the band and the list must come up. Aims for the
+                middle: a correction of only the overhang can fall under the touch slop and not
+                move the list at all.
         """
         if not self.clipped:
             return 0
@@ -299,16 +236,11 @@ def dump() -> list[Node]:
 
 
 def survey() -> list[str]:
-    """Every label in the scrollable list, in the order it is drawn.
+    """Every label in the scrollable list, in drawing order.
 
-    ⚠ **`--dump` sees ONE viewport and the device screen is longer than one.**
-    Concluding that a control is absent from a single dump is how a row that is
-    merely below the fold gets written down as missing — the same mistake as reading
-    a capture's silence as a decision. This scrolls from the top and accumulates, so
-    an absence here is an absence from the whole screen.
-
-    Stops early when a full nudge adds nothing, so it costs no more than the list is
-    long. Read-only: it scrolls and never taps.
+        A single dump sees one viewport, so this scrolls from the top and accumulates; an
+        absence here is an absence from the whole screen. Stops when a nudge adds nothing.
+        Read-only: scrolls, never taps.
     """
     refuse_scroll(dump())
     to_top()
@@ -327,11 +259,9 @@ def label(nodes: list[Node], want: str) -> Node | None:
 
 
 def described(nodes: list[Node], want: str) -> Node | None:
-    """Find a CLICKABLE node by its `content-desc`, for screens with no text.
+    """Find a clickable node by its `content-desc`, for screens without text.
 
-    ⚠ Requires exactly ONE match. Two nodes describing themselves the same way is a
-    screen this cannot aim at, and guessing between them is how the wrong control gets
-    tapped — the fault this module exists to prevent.
+        Requires exactly one match: two would leave the target ambiguous.
     """
     want = want.strip().lower()
     hits = [n for n in nodes if n.clickable and n.desc.strip().lower() == want]
@@ -352,51 +282,22 @@ def switch_for(nodes: list[Node], want: str) -> Node | None:
 
 
 def tile_for(nodes: list[Node], row: Node) -> Node | None:
-    """The clickable tile a segmented label names — which is NOT the label.
+    """The clickable tile a segmented label names, which is not the label.
 
-    ⚠ **Every segmented label in this app is `clickable="false"`.** `Movie`, `Music`,
-    `Game`, `Low`, `Mid`, `High`, `Audio Mode`, `Video Mode` are all inert TextViews
-    sitting UNDER the thing that takes the touch: a `relativeLayoutText{1,2,3}` tile
-    holding the icon. Tapping the label's own centre lands on nothing and the app does
-    not move — silently, because a tap that hits nothing looks exactly like a tap that
-    hit something.
+        Segmented labels (`Movie`, `Low`, `Audio Mode`, ...) are non-clickable TextViews; the
+        touch goes to a tile (`relativeLayoutText{1,2,3}`). Tapping the label hits nothing,
+        silently.
 
-    ⚠ **This is why the 2026-08-17 spatial-mode run proved nothing.** It logged
-    `tapped Movie at 236,1232`, then read a capture with no mode traffic in it and
-    concluded the mode buttons "send nothing on their own". They may well not — but
-    that capture cannot say so, because Movie was never selected. Verified by render
-    afterwards: Music stayed lit through the whole thing.
+        The tile is looked for first directly above the label with exactly the same
+        x-bounds (Spatial Sound: `Movie` `[84,866][388,902]`, tile `[84,718][388,855]`), then
+        as the smallest clickable containing the label (Smart Talk nests its labels inside
+        the tile). In that order: for a label with no tile, the smallest container is the
+        whole card, whose centre falls between two tiles.
 
-    The tile shares the label's x-bounds EXACTLY (`Movie` is `[84,388]`, its tile is
-    `[84,718][388,855]`), which is what makes this safe to key on: a plain clickable
-    row like `Equalizer` has no such twin above it and falls through to the label.
-
-    ⚠ **The gap has to be bounded, or this drives the WRONG FEATURE and says it worked.**
-    Every segmented card in this app uses the same three columns, so "same x-bounds,
-    somewhere above" also describes the tiles of the card above, and the card above
-    that. `VoiceAware` is a gradient bar with NO per-column tiles, so asking for `Low`
-    reached up into `Smart Talk` and pressed its timeout picker — `tapped Low` in the
-    log, `aa 9f 03 00 01 05` on the wire, and Smart Talk left switched on at a
-    different timeout. Nothing in the run looked wrong; the capture is what noticed.
-
-    ⚠ **And the two cards are not even built the same way**, so "above" alone is the
-    wrong question. Smart Talk nests its label INSIDE the tile (`5s` is
-    `[216,556][256,607]`, its tile `[84,513][388,650]`); Spatial Sound puts the label
-    BELOW (`Movie` `[84,866][388,902]`, tile `[84,718][388,855]`, an 11 px gap).
-
-    ⚠ **Ask for the twin ABOVE first, and only then for a container.** Taking the
-    smallest clickable *containing* the label first looks equivalent and is not: the
-    whole card is clickable, so for a label that has no tile around it the smallest
-    container is the CARD, and its centre is the seam between two tiles. On 2026-08-17
-    that put both `Video Mode` and `Audio Mode` on the identical point `540,1325` —
-    both selected Video, so a pick and its own restore did the same thing and the
-    restore silently did nothing. Asking for the exact-x twin first settles it: a real
-    tile shares its label's x-bounds, and a card never does.
-
-    A container is still needed for Smart Talk's nested labels, so it stays as the
-    fallback — bounded, because the point of the fallback is a tile and never a card.
-    A control with neither, like VoiceAware's gradient bar, gets its inert label and
-    sends nothing, which is the right outcome for something this cannot drive.
+        The gap is bounded by TILE_GAP: all segmented cards share the same columns, so an
+        unbounded search reached the card above (asking for VoiceAware's `Low`, which has no
+        tiles, pressed Smart Talk's timeout). A control with neither gets its label and sends
+        nothing.
     """
     above = [
         n
@@ -408,13 +309,9 @@ def tile_for(nodes: list[Node], row: Node) -> Node | None:
     ]
     if above:
         return max(above, key=lambda n: n.y1)
-    # ⚠ **No width limit here, and there was one for half an hour.** Capping the
-    # container at half the screen looked like cheap insurance against grabbing a whole
-    # card; it also rejects every legitimately full-width row, and the product picker's
-    # `JBL TOUR ONE M2` — whose tappable area is the device image BELOW the label,
-    # inside a `[0,336][1080,1132]` row — stopped opening. The ordering above is what
-    # actually prevents the card case; this was a second fix for an already-fixed bug,
-    # paid for by a working one.
+        # No width limit: full-width rows are valid targets (the product picker's
+        # `JBL TOUR ONE M2` taps on the image below the label). The ordering above already
+        # avoids picking a whole card.
     x, y = row.centre
     inside = [
         n for n in nodes if n.clickable and n.x0 <= x <= n.x1 and n.y0 <= y <= n.y1
@@ -423,16 +320,10 @@ def tile_for(nodes: list[Node], row: Node) -> Node | None:
 
 
 def nudge(distance: int = 600) -> None:
-    """Scroll by `distance` px; positive brings content UP (moves the list down).
+    """Scroll by `distance` px; positive brings content up (moves the list down).
 
-    ⚠ Small and settled. A big swipe FLINGS, carrying past the row wanted — so the
-    travel is capped rather than trusted, and a long move is several short ones.
-
-    ⚠ The original wrote its end coordinate into the X slot:
-    `input swipe 540 1500 <1500-distance> 400`, where argv is `x1 y1 x2 y2`. So every
-    scroll was a DIAGONAL from (540,1500) to (900,400) whatever `distance` said, and
-    the parameter did nothing. That is why a "600 px" nudge and a "60 px" nudge moved
-    the list identically, and why placing a row took twenty tries.
+        Each swipe's travel is capped at MAX_SWIPE, since a long swipe flings past its target;
+        a long move is several short swipes.
     """
     while distance:
         step = max(-MAX_SWIPE, min(MAX_SWIPE, distance))
@@ -453,13 +344,9 @@ class Driver:
     baseline: dict[str, bool] = field(default_factory=dict)
 
     def show(self, want: str) -> list[Node] | None:
-        """Bring a label on screen AND clear of both edges.
+        """Bring a label on screen and clear of both edges.
 
-        ⚠ **Says what it is doing while it hunts, and that is not decoration.** A
-        lookup can nudge forty times before its one tap, and the old version printed
-        nothing until the tap landed — so a working run and a wedged one looked
-        identical from the outside, which is a thing the user has now had to ask about
-        twice. Scrolling with no explanation is indistinguishable from stuck.
+                Prints what it is doing while it searches, so a long hunt does not look stuck.
         """
         for attempt in range(2):
             previous: tuple[tuple[str, int], ...] | None = None
@@ -472,25 +359,17 @@ class Driver:
                     return nodes
                 if step == 0:
                     say(f"    scrolling to '{want}'…")
-                # ⚠ **A blind sweep only goes DOWN, so it cannot find a row that is
-                # above it.** Asking for 'Spatial Sound' while parked on 'Smart Audio
-                # & Video' spent twenty nudges pressed against the bottom of the list
-                # and two minutes of wall clock, then found it one scroll after
-                # `to_top`. Nothing was wrong with the aim — the row simply was not
-                # ahead. Detect the end of travel instead of sweeping into it: if a
-                # nudge moved nothing, this is an end of the list and the remaining
-                # steps cannot help.
+                # A downward sweep cannot find a row above. If a nudge moved nothing, this
+                                # is the end of the list and further steps cannot help.
                 here = tuple((n.text, n.y0) for n in nodes if n.text)
                 if found is None and here == previous:
                     say(f"    an end of the list, and no '{want}' this way")
                     break
                 previous = here
-                # ⚠ Checked with the nodes already in hand, right before the only
-                # swipe in this loop — so a hazardous screen costs no extra dump.
+                                # Checked with the nodes in hand, just before the only swipe here.
                 refuse_scroll(nodes)
-                # ⚠ If the row IS on screen and merely clipped, scroll by exactly
-                # what it is off by. Only when it is nowhere in the dump is a blind
-                # sweep the right move — and then a whole viewport, not 600 px.
+                # If the row is on screen but clipped, scroll by exactly what it is off by;
+                                # only when it is absent, sweep a whole viewport.
                 nudge(found.off_by if found is not None else 900)
             if attempt == 0:
                 say(f"    '{want}' not seen in one pass — back to the top to retry")
@@ -505,7 +384,7 @@ class Driver:
         say(f"tapped {what:<34} at {x},{y}")
 
     def flip(self, want: str) -> bool:
-        """Flip a switch and PROVE it flipped."""
+        """Flip a switch and check it flipped."""
         refuse_forbidden(want)
         nodes = self.show(want)
         if nodes is None:
@@ -514,15 +393,10 @@ class Driver:
         if before is None:
             say(f"!! '{want}' has no switch on its row")
             return False
-        # How it was found, once, before this run touched it. That — not a count of
-        # flips — is what "restored" has to be measured against.
+                # How it was found before this run touched it, to judge the restore against.
         self.baseline.setdefault(want, before.checked)
-        # ⚠ **A flip that comes straight after another one can be swallowed**, and the
-        # second half of a cycle is exactly that. `Smart Audio & Video` went True ->
-        # False and then refused the restoring tap seconds later; the identical tap,
-        # by hand and a little later, worked. So one retry, rather than reporting "not
-        # driven" about a switch that is merely busy — the cost of being wrong here is
-        # leaving the user's headphones changed.
+                # A flip right after another can be swallowed (Smart Audio & Video ignored a
+                # restoring tap seconds after a change), so retry once.
         for attempt in range(2):
             if attempt:
                 say(f"    '{want}' did not take; one retry")
@@ -537,13 +411,10 @@ class Driver:
         return False
 
     def note(self, want: str) -> None:
-        """Record how a switch sits BEFORE the group touches anything.
+        """Record a switch's state before the group touches anything.
 
-        ⚠ **`flip` taking its own baseline is too late when a `pick` moves the switch
-        first.** A Spatial Sound pick turns the feature on, so by the time the
-        restoring flip runs, "before" reads `True` — and the run would end by
-        announcing that it had left ON something it had just correctly put back to OFF.
-        The same false alarm as the flip counter, one layer down.
+                `flip`'s own "before" is too late when a `pick` moves the switch first (a Spatial
+                Sound pick turns the feature on).
         """
         nodes = self.show(want)
         found = switch_for(nodes, want) if nodes else None
@@ -551,18 +422,10 @@ class Driver:
             self.baseline.setdefault(want, found.checked)
 
     def unrestored(self) -> list[str]:
-        """Re-READ every switch this run touched and compare with how it was found.
+        """Re-read every switch this run touched and compare with how it was found.
 
-        ⚠ **Replaces a parity counter that could not tell a restore from a change.**
-        The old rule was "odd number of flips means left changed", which is only right
-        when a group's flips come in pairs. `spatial-mode` restores with a SINGLE
-        deliberate flip — the picks having turned the switch on — so the counter cried
-        `LEFT CHANGED, restore by hand: Spatial Sound` about a device that was already
-        back where it started. A warning that fires on a correct restore is one that
-        gets ignored on a real one.
-
-        Costs a scroll per touched switch, at the end of a run, and answers the only
-        question worth asking: is it as the user left it?
+                Reads rather than counts flips: some groups restore with a single deliberate
+                flip. Costs a scroll per touched switch.
         """
         changed = []
         for want, was in self.baseline.items():
@@ -575,12 +438,10 @@ class Driver:
         return changed
 
     def pick(self, want: str) -> bool:
-        """Tap a segmented option, on its TILE rather than its label.
+        """Tap a segmented option on its tile rather than its label ([tile_for]).
 
-        ⚠ Still no state to read back — the selection is drawn in colour and is absent
-        from the accessibility tree (`selected="false"` on the lit one too). So this
-        reports whether it *tapped*, never whether it *took*; confirming a pick needs a
-        screenshot. See [tile_for] for what taking the label at its word cost.
+                Reports whether it tapped, not whether it took: the selection is drawn in colour
+                and absent from the accessibility tree (`selected="false"` on the lit one too).
         """
         refuse_forbidden(want)
         nodes = self.show(want)
@@ -597,10 +458,8 @@ class Driver:
     def open_screen(self, want: str) -> bool:
         """Open a sub-screen and come straight back.
 
-        ⚠ Opening is a READ — the screen fires its own getter — so this names a
-        command with no write at all. Personi-Fi is opened and left immediately: its
-        flow is a hearing test that plays tones, and nobody's ears are an instrument
-        for a protocol map.
+                Opening is a read (the screen fires its own getter). Personi-Fi is left at once:
+                it starts a hearing test that plays tones.
         """
         if not self.pick(want):
             say(f"    (skipped '{want}' — not reachable)")
@@ -614,11 +473,10 @@ class Driver:
         return self.flip(want) and self.flip(want)
 
     def enter(self, want: str) -> bool:
-        """Tap a `content-desc` affordance to NAVIGATE — not to change a setting.
+        """Tap a `content-desc` affordance to navigate, not to change a setting.
 
-        Separate from [tap] on purpose: this one is for gears and back-arrows, whose
-        effect is a screen change rather than a value, so there is no switch to read
-        back and prove it moved. It reports the activity it landed on instead.
+                For gears and back arrows: there is no value to read back, so it reports the
+                activity it landed on.
         """
         node = described(dump(), want)
         if node is None:
@@ -631,26 +489,19 @@ class Driver:
 
 
 def preflight(driver: Driver, ready: str, landing_scrolls: bool) -> None:
-    """Release our link, put the VENDOR app in front, and prove it is there.
+    """Release our link, put the vendor app in front, and check it is there.
 
-    ⚠ Two separate facts, and conflating them is what went wrong: the app must be
-    FOCUSED (so taps land on it) *and* CONNECTED (so they reach the headphones).
+        Two facts: the app must be focused (so taps land on it) and connected (so they reach
+        the headphones).
     """
     say("preflight: releasing our own GATT link")
     wake()
     if locked():
         raise RuntimeError("the phone is locked — unlock it and re-run")
     adb("shell", "am", "force-stop", OURS, check=False)
-    # ⚠⚠ **THE VENDOR APP TOO, or "launch" means "resume wherever it was left".** The
-    # readiness check looks for a battery reading, and that is drawn on the app's LANDING
-    # screen — so an app resumed deep in its own settings never satisfies it, polls the
-    # full budget, and reports "never came up focused and connected" about a phone that is
-    # fine. Measured 2026-08-30 on Bose Connect, which came back on
-    # `ProductSettingsActivity` because that is where the previous command left it.
-    #
-    # ⚠ Same failure the scroll-position note below describes, one level up: there the
-    # check depended on where the LIST was scrolled, here on which ACTIVITY is resumed.
-    # A readiness check that depends on prior state reports the prior state.
+        # Force-stop the vendor app first, so launching starts on its landing screen (where
+        # the battery reading the readiness check looks for is drawn), not wherever the last
+        # run left it.
     adb("shell", "am", "force-stop", VENDOR, check=False)
     time.sleep(2)
     adb(
@@ -660,51 +511,24 @@ def preflight(driver: Driver, ready: str, landing_scrolls: bool) -> None:
     for _ in range(40):
         time.sleep(3)
         if focused_package() != VENDOR:
-            # ⚠ Not just patience. A dark screen and a pulled-down shade both hold
-            # focus away from the app for as long as the loop is willing to wait, and
-            # neither clears itself — so waiting is the one thing that cannot work.
+                        # A dark screen or an open shade keeps focus from the app indefinitely.
             wake()
             if locked():
                 raise RuntimeError("the phone locked mid-run — unlock it and re-run")
             continue
-        # Connected == the app draws a battery reading. ⚠ Scoped to the vendor app
-        # by the focus check above: on its own this regex matched another app.
-        #
-        # ⚠⚠ **THE SHAPE OF THAT READING IS PER-APP, so the caller supplies it.** JBL
-        # draws `70%`; Bose Connect draws `70`, with no percent sign — measured
-        # 2026-08-30. A hardcoded `\d+%` was correct for the app it was written against
-        # and silently never matches the other one, which costs the poll's FULL budget
-        # and then reports "never came up focused and connected" about a healthy phone.
-        # That is the same false negative this function already warns about, by a new
-        # route: the readiness check reporting on itself rather than on the device.
-        #
-        # ⚠ `dump()` asserts focus AGAIN and raises if it has moved, so it must be
-        # caught HERE. Launching the app puts the launcher in front for an instant,
-        # and letting that escape aborts the whole run during the very loop whose job
-        # is to wait for the app to settle — a retry loop that cannot retry.
+                # Connected means the app draws a battery reading, matched only in the vendor
+                # app (checked above). Its format is per app, so the caller supplies it (JBL `70%`,
+                # Bose Connect `70`).
+                #
+                # `dump()` re-checks focus and raises if it moved, which happens for an instant
+                # while the app launches, so it is caught here and the loop retries.
         try:
-            # ⚠ **The battery reading is at the TOP of the list, so this check is
-            # only valid from the top.** Left scrolled down by previous work, the app
-            # was focused and connected and drawing its whole settings list, and
-            # preflight still spent its full two minutes concluding the headphones
-            # were not there — the one node it looks for was simply off screen. A
-            # readiness check that depends on scroll position reports the scroll
-            # position. Going to the top first also gives every run the same starting
-            # place, which is what makes a scroll count mean anything.
-            # ⚠⚠ **CHECK BEFORE SCROLLING, because a swipe is not always a scroll.**
-            # On Bose Connect a single swipe on the landing screen NAVIGATES into
-            # settings — measured 2026-08-30 — which throws away the battery reading
-            # this is waiting for, so scrolling first guaranteed the check could never
-            # pass. Checking first also keeps the JBL fix below intact: an app left
-            # scrolled down simply fails the first look and gets `to_top`.
+            # The battery reading is at the top of the list, so check before scrolling: on
+            # Bose Connect a swipe on the landing screen navigates into settings. An app left
+                        # scrolled down fails this first look and gets `to_top`.
             settled = any(re.fullmatch(ready, n.text) for n in dump())
-            # ⚠⚠ **THE FALLBACK IS IRREVERSIBLE ON SOME APPS, so it is opt-in.** Scrolling
-            # to recover assumes a swipe is undoable. On Bose Connect one swipe LEAVES the
-            # landing screen for good, taking the battery reading with it — so a check that
-            # merely raced the app's first paint would scroll itself somewhere it can never
-            # pass, and poll the full budget from there. A recovery action that can destroy
-            # the condition it is recovering is worse than no recovery: without it, the next
-            # poll simply looks again and succeeds.
+            # Scrolling to recover is opt-in: on some apps (Bose Connect) a swipe leaves the
+                        # landing screen for good, so it could never succeed after that.
             if not settled and landing_scrolls:
                 to_top()
                 settled = any(re.fullmatch(ready, n.text) for n in dump())
@@ -716,21 +540,12 @@ def preflight(driver: Driver, ready: str, landing_scrolls: bool) -> None:
     raise RuntimeError(f"{VENDOR} never came up focused and connected")
 
 
-# ⚠ **Set by [configure], not a constant.** It is reached transitively — `dump` calls
-# `require_vendor`, and `dump` is called from everywhere — so threading it through as
-# a parameter would touch every call site to say the same thing at each one. A driver
-# script sets it once, before anything runs.
+# Set by [configure]; read transitively by `require_vendor` through `dump`.
 VENDOR = ""
 
-# ⚠⚠ **These two were DOCUMENTATION PRETENDING TO BE GUARDS until 2026-09-03.** Each
-# driver script defined a `FORBIDDEN` dict naming what must never be tapped, and nothing
-# anywhere read it — measured by grepping the repo for a consumer and finding only the
-# definitions. The `groups` are read-only by construction, so a normal run was safe; but
-# `--tap`, `--flip` and `--survey` bypass the groups entirely, and those are how a survey
-# is actually driven by hand. `--tap "NC Optimizer"` would have started test tones into
-# headphones that have to be worn, which is the exact thing the dict claimed to prevent.
-#
-# ⚠ **A guard that does not execute is worse than none**, because the name reads as cover.
+# Labels never to tap and resource ids never to scroll over, set by [configure] and
+# enforced on every path, including `--tap`, `--flip` and `--survey`, which bypass the
+# read-only groups (`--tap "NC Optimizer"` would play test tones).
 FORBIDDEN: dict[str, str] = {}
 NO_SCROLL: dict[str, str] = {}
 
@@ -740,10 +555,10 @@ def configure(
     forbidden: dict[str, str] | None = None,
     no_scroll: dict[str, str] | None = None,
 ) -> None:
-    """Name the vendor app every check in this module asserts is in front, and its rules.
+    """Name the vendor app every check asserts is in front, and its rules.
 
-    `forbidden` maps a LABEL to why it must never be tapped. `no_scroll` maps a
-    RESOURCE-ID FRAGMENT to why a swipe must not happen while it is on screen.
+        `forbidden` maps a label to why it must never be tapped. `no_scroll` maps a
+        resource-id fragment to why no swipe may happen while it is on screen.
     """
     global VENDOR, FORBIDDEN, NO_SCROLL
     VENDOR = package
@@ -752,24 +567,22 @@ def configure(
 
 
 class Refused(RuntimeError):
-    """A rule in the driver script said no. ⚠ Never caught to continue past."""
+    """A rule in the driver script said no. Never caught to continue."""
 
 
 def refuse_forbidden(want: str) -> None:
-    """⛔ Stop before a label the driver script named as never-to-be-tapped."""
+    """Stop before a label the driver script forbids tapping."""
     why = FORBIDDEN.get(want)
     if why is not None:
         raise Refused(f"⛔ refusing to tap {want!r} — {why}")
 
 
 def refuse_scroll(nodes: list[Node]) -> None:
-    """⛔ Stop before a swipe that would land on something draggable.
+    """Stop before a swipe that would land on something draggable.
 
-    ⚠ **A scroll is a WRITE on some screens.** [nudge] swipes down the middle of the
-    display, and a custom graph view takes that as a drag on whichever handle is under
-    it — so surveying Sony's equaliser moves a band rather than scrolling the page. The
-    handles are not `SeekBar` nodes, so nothing generic marks them draggable; the driver
-    script has to name the widget.
+        A swipe is a write on some screens: a custom graph view (Sony's equaliser) takes it
+        as a drag on whichever handle is under it. The handles are not `SeekBar` nodes, so
+        the driver script names the widget.
     """
     for node in nodes:
         for fragment, why in NO_SCROLL.items():
@@ -799,15 +612,9 @@ def run(
     )
     parser.add_argument("--state", metavar="LABEL", help="print a switch's value")
     parser.add_argument("--tap", metavar="LABEL", help="scroll to a label and tap it")
-    # ⚠ Restoring by hand was raw `input tap` at coordinates read out of a dump, twice,
-    # which is the one operation on these headphones where a wrong number is a setting
-    # silently changed. `flip` proves the switch moved; the coordinates do not.
+        # Restoring by hand: `flip` checks the switch moved.
     parser.add_argument("--flip", metavar="LABEL", help="flip one switch and prove it moved")
-    # ⚠ **Checking the aim used to mean firing.** `--tap` was the only way to find out
-    # where a label resolves to, so verifying [tile_for] across eight controls meant
-    # eight real writes — which on 2026-08-17 left Spatial Sound on Game, Smart Talk on
-    # 20 s, and both switched on, all from a diagnostic. A question about coordinates
-    # should not cost a setting.
+        # Says where a label resolves without tapping it, so checking the aim changes nothing.
     parser.add_argument("--where", metavar="LABEL", help="say where a label resolves, tap nothing")
     args = parser.parse_args()
 
@@ -816,29 +623,23 @@ def run(
             print(name)
         return 0
 
-    # ⚠ Resolved HERE, before anything touches the phone, so an ambiguous adb is one
-    # clear line rather than a traceback out of whichever call happened to be first.
-    # ⚠ After `--list`, which is the one thing worth answering with no device attached.
+        # Resolved before touching the phone, so an ambiguous adb is one clear line. After
+        # `--list`, which needs no device.
     try:
         adb_target()
     except RuntimeError as which:
         print(which, file=sys.stderr)
         return 2
 
-    # ⚠ Both of these assert the vendor app is in front, via `dump`. An earlier
-    # audit read states with no such check and would have believed another app.
+        # Both assert the vendor app is in front, via `dump`.
     if args.dump:
         for text in sorted({n.text for n in dump() if n.text}):
             print(text)
         return 0
 
-    # ⚠ Not sorted, unlike --dump: the drawing order is the information. Which rows
-    # sit under which heading is what says whether a level control belongs to
-    # VoiceAware or to the row below it.
+        # Not sorted, unlike --dump: drawing order shows which rows sit under which heading.
     if args.survey:
-        # ⚠ The ad-hoc flags are the UNGUARDED route — the groups are read-only by
-        # construction, these are not — so each one that scrolls or taps catches the
-        # refusal itself rather than dying in a traceback.
+                # These flags are not read-only like the groups, so each catches refusals itself.
         try:
             for text in survey():
                 print(text)
@@ -848,10 +649,7 @@ def run(
         return 0
 
     if args.tap:
-        # ⚠ Goes through `pick`, which retargets a segmented label onto its tile. This
-        # had its own copy of scroll-then-tap-the-label, so `--tap Movie` and a run's
-        # own `pick("Movie")` did different things — and the debug affordance used to
-        # check the driver was the one that was wrong.
+                # Through `pick`, which moves a segmented label's tap onto its tile, as a run does.
         try:
             if not Driver().pick(args.tap):
                 print(f"could not reach '{args.tap}'", file=sys.stderr)
@@ -885,11 +683,8 @@ def run(
         return 0
 
     if args.state:
-        # ⚠ Scrolls, like `--tap`. It used to read only what was already drawn, so
-        # "no switch for X" meant either *this row has no switch* or *the row is
-        # further down the list* — two answers that want opposite next moves, and
-        # the second is the common one. `show` collapses them: after it returns, a
-        # missing switch is a fact about the row.
+                # Scrolls first, so "no switch for X" means the row has none, not that it is
+                # further down.
         driver = Driver()
         try:
             nodes = driver.show(args.state)
@@ -911,12 +706,10 @@ def run(
 
     driver = Driver()
     say(banner)
-    # ⚠ The phone's own idle timer is part of the test rig, so it is borrowed for the
-    # run and given back in `finally` — including on Ctrl-C, because leaving someone's
-    # screen set to never sleep is not a thing to do silently.
+        # The phone's screen timeout is borrowed for the run and restored in `finally`,
+        # including on Ctrl-C.
     was = screen_timeout()
-    # ⚠ The policy maximum, NOT a large number: anything above it is silently capped and
-    # reads back as whatever was written. See [screen_timeout].
+        # The policy maximum: anything above it is silently capped ([screen_timeout]).
     say(f"screen sleep pushed to the {POLICY_MAX_MS} ms ceiling for the run (was {was} ms)")
     screen_timeout(POLICY_MAX_MS)
     try:
@@ -929,13 +722,8 @@ def run(
     finally:
         if was.isdigit():
             screen_timeout(was)
-        # ⚠ However this ends, say what was left moved — by RE-READING, not by
-        # counting. See [Driver.unrestored].
-        #
-        # ⚠ Still switches only. A `pick` has no state to read back (the selection is
-        # colour, absent from the tree), so a group whose actions are all picks can
-        # leave the device changed and print the reassuring line. `spatial-mode`
-        # handles that by ending on the mode it found; nothing here can verify it.
+                # However the run ends, re-read and report what was left changed
+                # ([Driver.unrestored]). Switches only: a pick's state cannot be read.
         try:
             left = driver.unrestored()
         except (NotInVendorApp, RuntimeError) as failure:

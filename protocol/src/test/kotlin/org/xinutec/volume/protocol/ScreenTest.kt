@@ -11,20 +11,15 @@ import org.junit.Test
 
 class ScreenTest {
     /**
-     * A device with no control channel offers the media volume — but only when the
-     * audio is going to it.
-     *
-     * **Both halves, because either alone is a bug.** Without the active check the
-     * slider moves a level belonging to whatever IS playing, which the owner cannot see
-     * from this card. Without the state check a driveable pair would get a second,
-     * competing volume beside its own.
+     * A device with no control channel offers the media volume only when audio goes to
+     * it. Without the active check the slider would move another device's level; without
+     * the state check a drivable pair would get a second volume control.
      */
     @Test
     fun `only an undriveable active device owns the media volume`() {
         val here = DeviceCard("NewPie 32", "aa", DeviceState.NoControl("it said nothing"))
-        // ⚠ **A failed ATTEMPT is not a device without a channel.** It may well have
-        // its own volume commands, so offering the phone's is the wrong control on a
-        // guess — and the retry it gets instead is the one that can actually help.
+        // A failed attempt is not a device without a channel: it may have its own volume
+        // commands, and retrying is what helps.
         val flaky = DeviceCard("QC45", "dd", DeviceState.Unavailable("would not connect"))
         val driveable = DeviceCard("XM4", "bb", DeviceState.Ready("XM4", emptyList(), null))
         val idle = DeviceCard("QC45", "cc", DeviceState.Idle)
@@ -36,12 +31,11 @@ class ScreenTest {
         assertFalse(Screen(cards, activeAddress = "dd").ownsMediaVolume(flaky))
         assertFalse(Screen(cards, activeAddress = "bb").ownsMediaVolume(driveable))
         assertFalse(Screen(cards, activeAddress = "cc").ownsMediaVolume(idle))
-        // The audio is going to another card, so this one's slider would move a level
-        // belonging to something the owner cannot see from here.
+        // Audio goes to another card, so this slider would move someone else's level.
         assertFalse(Screen(cards, activeAddress = "cc").ownsMediaVolume(here))
     }
 
-    /** Reconciling carries the address across, and a later one replaces it. */
+    /** Reconciling carries the address across; a later one replaces it. */
     @Test
     fun `reconciling takes the active address`() {
         val s =
@@ -77,7 +71,7 @@ class ScreenTest {
         assertTrue(next.cards[1].state is DeviceState.Busy)
     }
 
-    /** The device's own name replaces the bonded one without disturbing anything. */
+    /** The device's own name replaces the bonded one and nothing else. */
     @Test
     fun `a rename touches one card and keeps its state`() {
         val busy = screen.with("E4:58:BC:3E:9D:AA", DeviceState.Busy("reading"))
@@ -93,10 +87,7 @@ class ScreenTest {
         assertEquals(screen, screen.renamed("00:00:00:00:00:00", "nobody"))
     }
 
-    /**
-     * The case the type exists for. A device with no read command reports a null
-     * mode forever, and a UI that treats null as "still loading" spins for ever.
-     */
+    /** A device with no known read reports null for ever; the UI must not treat that as loading. */
     @Test
     fun `a device with no read command is ready, not pending`() {
         val ready = DeviceState.Ready("JLab", listOf(AncMode.ANC, AncMode.AMBIENT), mode = null)
@@ -126,9 +117,8 @@ class ScreenTest {
     }
 
     /**
-     * ⚠ **The one that matters.** An unconfirmable write must not read like a
-     * confirmed one, or the JLab's "success" — which it returns for modes that do
-     * not exist — gets laundered into a tick on screen.
+     * An unconfirmable write must not read like a confirmed one: the JLab acks modes that
+     * do not exist.
      */
     @Test
     fun `an unverifiable result never reads like a confirmed one`() {
@@ -140,12 +130,7 @@ class ScreenTest {
         assertNull(Confirmation.Unverifiable.resulting(AncMode.ANC))
     }
 
-    /**
-     * A confirmed write says nothing: the selected control already carries it,
-     * and a line repeating it is noise that teaches the eye to skip the line that
-     * matters. This was wrong on the first render — it printed "ANC" in the colour
-     * reserved for something being off.
-     */
+    /** A confirmed write says nothing: the selected control already shows it. */
     @Test
     fun `a confirmed write adds no note at all`() {
         assertNull(Confirmation.Confirmed.note(AncMode.ANC, label))
@@ -162,7 +147,7 @@ class ScreenTest {
         )
     }
 
-    /** The vendors' words come from the caller, so :protocol holds no UI copy. */
+    /** The vendors' words come from the caller, so :protocol holds no UI text. */
     @Test
     fun `notes use the label the caller supplies`() {
         val c = Confirmation.Contradicted(AncMode.OFF).note(AncMode.ANC, label)!!
@@ -175,10 +160,8 @@ class ScreenTest {
     }
 
     /**
-     * ⚠ Headphones come and go while the app is open, and the list must follow
-     * without losing what it already knows. A rebuild would drop the mode, the
-     * device-reported name and the note, then reopen every session to learn them
-     * again — visibly, as five cards blinking back to "connecting".
+     * The list follows devices coming and going without losing the mode, the device's name
+     * or the note; a rebuild would reset every card to "connecting".
      */
     @Test
     fun `reconciling keeps what is known about devices that are still here`() {
@@ -198,7 +181,7 @@ class ScreenTest {
                 Emptiness.NONE_CONNECTED,
             )
 
-        // Untouched: still Ready, still under the name it reported for itself.
+        // Untouched: still Ready, still under its self-reported name.
         assertEquals("Example Bose QC45", next.cards[0].name)
         assertTrue(next.cards[0].state is DeviceState.Ready)
         assertTrue(next.cards[1].state is DeviceState.Idle)
@@ -213,7 +196,7 @@ class ScreenTest {
             )
         assertEquals(listOf("80:99:E7:F9:D0:61"), next.cards.map { it.address })
         assertTrue(next.cards[0].state is DeviceState.Idle)
-        // A populated screen must NOT carry a reason it is empty.
+        // A populated screen has no empty reason.
         assertNull(next.emptiness)
     }
 
@@ -225,12 +208,8 @@ class ScreenTest {
     }
 
     /**
-     * ⚠ **The defect this type replaces.** Every empty list rendered one sentence,
-     * "No headphones bonded to this phone", and it was false in four of the five
-     * cases — measured with thirteen devices bonded. The radio being
-     * off is the one that bites, because `bondedDevices` returns an empty set then
-     * rather than failing, so the honest answer and the misleading one are the same
-     * value and only the caller can tell them apart.
+     * Each empty case gets its own reason. With the radio off `bondedDevices` is empty,
+     * so only the caller can tell that from nothing being paired.
      */
     @Test
     fun `an empty screen must say why, and the reasons are distinct`() {
@@ -247,7 +226,7 @@ class ScreenTest {
         }
     }
 
-    /** Updating cards leaves the (absent) reason alone — the count cannot change. */
+    /** Updating cards leaves the (absent) reason alone. */
     @Test
     fun `with and renamed preserve the invariant`() {
         val next = screen.with("E4:58:BC:3E:9D:AA", DeviceState.Busy("x"))
@@ -272,7 +251,7 @@ class ScreenTest {
         )
     }
 
-    /** A failure keeps its reason: "error" is not a thing anyone can act on. */
+    /** A failure keeps its reason. */
     @Test
     fun `unavailability carries why`() {
         val s = DeviceState.Unavailable("not advertising right now")
@@ -303,12 +282,8 @@ class ScreenTest {
     }
 
     /**
-     * ⚠ **The regression this type was reshaped for.** Every write goes
-     * `Ready → Busy → Ready`, and while `settings` lived on [DeviceState.Ready] the
-     * `Busy` in the middle — which has no such field — destroyed them. On screen the
-     * open settings section fell back to a "reading…" spinner that could never
-     * resolve, because the read is only triggered by opening the section. Reproduced
-     * on the XM4 by expanding settings and then tapping an ANC chip.
+     * Settings survive Ready -> Busy -> Ready: when they lived on [DeviceState.Ready], every
+     * write erased them and the open section showed a spinner that never resolved.
      */
     @Test
     fun `settings survive the busy state that every write passes through`() {
@@ -328,7 +303,7 @@ class ScreenTest {
         )
     }
 
-    /** And a plain refresh, which rebuilds `Ready` from scratch, keeps them too. */
+    /** A plain refresh, which rebuilds `Ready`, keeps them too. */
     @Test
     fun `settings survive a reconcile that keeps the card`() {
         val next =
@@ -352,9 +327,7 @@ class ScreenTest {
     }
 
     /**
-     * The read takes seconds and the device can go in that time. Landing settings
-     * on a card that is no longer Ready would resurrect a dead one, fully furnished
-     * with controls, over a socket that is gone.
+     * Settings landing after the device has gone are dropped, not attached to a dead card.
      */
     @Test
     fun `settings do not land on a card that went away mid-read`() {
@@ -366,23 +339,20 @@ class ScreenTest {
         assertNull(next.cards.first().settings)
     }
 
-    /** Nothing read yet and nothing to draw are the same thing for a renderer. */
+    /** Nothing read yet and nothing to draw are the same for a renderer. */
     @Test
     fun `empty settings have nothing to show`() {
         assertFalse(Settings.NONE.any)
         assertTrue(Settings(listOf(ToneRow(BoseBands(0, 0, 0))), true).any)
     }
 
-    /**
-     * ⚠ An action is not a reading: a card holding only a power-off button or a rename
-     * has no settings section to put them in.
-     */
+    /** An action is not a reading: a power-off or rename row alone is no settings section. */
     @Test
     fun `a card of actions alone has nothing to show`() {
         assertFalse(Settings(listOf(PowerOffRow, NameRow("Example")), true).any)
     }
 
-    /** The card's order is the kinds', not the order the device's reads came back in. */
+    /** The card's order is by kind, not the order reads came back. */
     @Test
     fun `rows come out in card order`() {
         val read =
@@ -400,7 +370,7 @@ class ScreenTest {
         )
     }
 
-    /** ⚠ Two rows of one kind would draw one twice and say nothing about which is true. */
+    /** Two rows of one kind are rejected. */
     @Test(expected = IllegalArgumentException::class)
     fun `a row cannot appear twice`() {
         Settings(listOf(AutoPlayRow(true), AutoPlayRow(false)), true)
@@ -410,16 +380,14 @@ class ScreenTest {
     fun `a link is open while Ready or Busy, and shut otherwise`() {
         assertTrue(DeviceState.Ready(model = "XM4", modes = emptyList(), mode = null).linkOpen)
         assertTrue(DeviceState.Busy("reading settings…").linkOpen)
-        // ⚠ **Every state, not only the open ones.** #973 was an omitted arm, and a test
-        // that lists what should be true cannot notice the next thing left out.
+        // Every state, so a newly added state cannot be left out unnoticed.
         assertFalse(DeviceState.Idle.linkOpen)
         assertFalse(DeviceState.Unavailable("switched off").linkOpen)
     }
 
     /**
-     * **Every kind of row is something to show, unless it is an action** — and this
-     * fails when a kind is added without a sample here. `spatial` was once added to the
-     * old union without reaching `any`, and nothing noticed.
+     * Every row kind is something to show unless it is an action. Fails when a kind is
+     * added without a sample here.
      */
     @Test
     fun `every kind of row is something to show unless it is an action`() {
@@ -439,7 +407,7 @@ class ScreenTest {
                 SmartTalkRow(SmartTalk(true, TalkTimeout.SEC_5)),
                 LowVolumeEqRow(true),
                 SmartAvRow(SmartAv.AUDIO, SmartAv.entries),
-                // Shows on its own: a bud that reports itself worn is offered no button.
+                // Shown on its own: a bud reporting itself worn gets no button.
                 FindBudsRow(InEar(left = false, right = false)),
                 AutoPlayRow(true),
                 BalanceRow(Balance(on = false, level = 100)),
@@ -473,8 +441,7 @@ class ScreenTest {
                 CodecRow("LDAC"),
                 PowerOffRow,
                 BatteryRow(Battery(percent = 60, charging = false)),
-                // A volume alone IS worth a card: a Revolve that answers nothing else
-                // still has a level worth seeing.
+                // A volume alone is worth a card (a Revolve).
                 LoudnessRow(BoseLoudness(steps = 100, level = 36)),
                 BudBatteryRow(
                     BudBattery(
@@ -483,8 +450,8 @@ class ScreenTest {
                     ),
                 ),
                 JLabEqRow(JLabCurve(preset = 3, levels = List(10) { 120 }), presets = null),
-                // ⚠ DEFAULT, the value that means "no ceiling": a renderer treating it as
-                // absent would pass with any other one.
+                // DEFAULT, the "no ceiling" value: a renderer treating it as absent would fail
+                // here.
                 SafeHearingRow(JLabSafeHearing.Level.DEFAULT),
                 JLabTouchRow(
                     mapOf(
@@ -519,27 +486,24 @@ class ScreenTest {
     }
 
     /**
-     * **Reported and changeable are different questions**, and this is the whole
-     * reason [Writability] exists. The XM4 answers `d6 d2` and then ignores
-     * `d8 d2 01 01`; the QC45 accepts both. A screen that inferred "we can set it"
-     * from "it told us" would offer a switch that springs back.
+     * Reported and changeable are different: the XM4 answers `d6 d2` and ignores
+     * `d8 d2 01 01`; the QC45 accepts both ([Writability]).
      */
     @Test
     fun `a setting can be reported and still not be writable`() {
         val row = multipointOff.get<MultipointRow>()!!
         assertEquals(false, row.on)
-        // ⚠ **The reason is part of the refusal.** "Not even its own app" is true of
-        // multipoint and was once shown, falsely, under the button too (#965).
+        // The reason is part of the refusal.
         assertEquals(Writability.Refused(RefusalReason.DEVICE), row.writability)
     }
 
-    /** A confirmed settings write says nothing: the row already shows the new value. */
+    /** A confirmed settings write says nothing: the row shows the new value. */
     @Test
     fun `a confirmed setting write is silent`() {
         assertNull(Confirmation.Confirmed.settingNote<Boolean> { "$it" })
     }
 
-    /** ⚠ A refusal must read as a refusal, not as an unexplained value change. */
+    /** A refusal reads as a refusal, not an unexplained change. */
     @Test
     fun `a refused setting write names what the device still reports`() {
         val note = Confirmation.Contradicted(false).settingNote { if (it) "on" else "off" }
@@ -548,14 +512,14 @@ class ScreenTest {
         assertTrue(note.text.contains("off"))
     }
 
-    /** ⚠ And "sent, unverifiable" must never render as success. */
+    /** "Sent, unverifiable" never renders as success. */
     @Test
     fun `an unconfirmable setting write is a caution, not silence`() {
         val note = Confirmation.Unverifiable.settingNote<Boolean> { "$it" }
         assertEquals(NoteKind.CAUTION, note?.kind)
     }
 
-    /** A dead link must not be reported as a limitation of the headphones. */
+    /** A dead link is not reported as a limitation of the headphones. */
     @Test
     fun `a read that did not answer is not a device without noise cancelling`() {
         assertEquals(NoMode.UNANSWERED, noMode(Drivers.BoseQc35, mode = null))
@@ -563,7 +527,7 @@ class ScreenTest {
         assertNull(noMode(Drivers.BoseQc35, mode = AncMode.ANC))
     }
 
-    /** Every declared driver is either an ANC driver with modes to offer, or not one at all. */
+    /** Every driver either is an ANC driver with modes, or not one at all. */
     @Test
     fun `every driver has noise cancelling with modes, or has none`() {
         val withAnc =
@@ -597,12 +561,7 @@ class ScreenTest {
         )
     }
 
-    /**
-     * Nobody asked, and asked-but-silent, are different sentences.
-     *
-     * The second was rendered as "nothing is decoded for this pair yet" on a device
-     * with six decoded settings, because every read had failed at once.
-     */
+    /** Not asked, and asked but silent, get different sentences. */
     @Test
     fun `settings that were asked for and came back empty are not settings nobody asked for`() {
         assertFalse(Settings.NONE.attempted)

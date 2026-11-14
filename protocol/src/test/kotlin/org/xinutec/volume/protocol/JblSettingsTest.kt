@@ -6,12 +6,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The JBL's auto power off and equaliser, replayed from the capture.
- *
- * **Every hex string here is a whole frame off the wire**, taken with
- * `tshark -e btatt.value` — the JBL is GATT, so `data.data` is empty for it and a
- * filter written for the Sony returns nothing at all. Times are in the timeline in
- * `docs/captures.md`.
+ * The JBL's settings, replayed from the capture. Every hex string is a whole frame from
+ * `tshark -e btatt.value` (the JBL is GATT, so `data.data` is empty). Times refer to the
+ * timeline in `docs/captures.md`.
  */
 class JblSettingsTest {
     // ---- auto power off ----------------------------------------------------
@@ -23,7 +20,7 @@ class JblSettingsTest {
         assertEquals(TimedOff(on = true, minutes = 30), JblAutoOff.state(bytes("aa220433011e00")))
     }
 
-    /** 20:37:55 and 20:40:14 — what this code actually sent, and it took. */
+    /** 20:37:55 and 20:40:14: what this code sent, and it took. */
     @Test
     fun `auto off is written as the app writes it`() {
         assertEquals("aa3303011e00", hex(JblAutoOff.set(TimedOff(on = true, minutes = 30)).bytes))
@@ -31,14 +28,9 @@ class JblSettingsTest {
     }
 
     /**
-     * The three the app offers, driven on hardware and read back at
-     * each step — `3c` and `78` took, and `1e` restored.
-     *
-     * ⚠ **Pins the TRAILER against being composed from the minutes.** `78` is 120 and
-     * a 16-bit little-endian timeout would put its high byte exactly where that `00`
-     * sits, so the two readings agree on every value this app can send. A future edit
-     * that "fixes" the trailer would pass a read-back test and change nothing until
-     * someone asked for four hours.
+     * The three values the app offers, each written and read back (`3c` and `78` took,
+     * `1e` restored). Pins the trailer as a constant: a 16-bit little-endian timeout would
+     * put its high byte there, and the two readings agree for every offered value.
      */
     @Test
     fun `every offered duration writes the byte and leaves the trailer alone`() {
@@ -50,11 +42,8 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ The field byte is checked, not just the shape.
-     *
-     * `aa 22 02 31 01` is ANC, and these arrive unsolicited as well as in answer.
-     * Decoding one as auto-off would report the headphones as switching themselves
-     * off in half an hour on the strength of a frame about noise cancelling.
+     * The field byte is checked: `aa 22 02 31 01` is ANC, and these arrive unsolicited,
+     * so it must not decode as auto-off.
      */
     @Test
     fun `a status frame for another field is not auto off`() {
@@ -63,12 +52,9 @@ class JblSettingsTest {
     }
 
     /**
-     * Both halves of the ablation, and the concatenated frame that ended it.
-     *
-     * ⚠ **The `aa 25` tail is real traffic, not a crafted case.** The restore's reply came
-     * back as `aa 93 02 05 01 aa 25 0d …` — an unsolicited battery notification glued on.
-     * A reader that scanned to the end of the buffer would take `aa` as the payload and
-     * call voice prompts on when they were off, or the reverse.
+     * Both states of the switch, and the real reply with a battery frame glued on
+     * (`aa 93 02 05 01 aa 25 0d ...`): reading to the end of the buffer would take `aa` as
+     * the value.
      */
     @Test
     fun `voice prompts reads its switch and stops at the length byte`() {
@@ -80,23 +66,16 @@ class JblSettingsTest {
         )
     }
 
-    /**
-     * ⚠ **`aa 93 01 01` is a DIFFERENT sub-command and never moved.** For a week this row
-     * was filed under that frame; toggling the switch left it at `02 01 00 00 08` both
-     * times. Decoding it as the switch would report a constant as a setting.
-     */
+    /** `aa 93 01 01` is a different sub-command that did not change when the switch did. */
     @Test
     fun `the other aa 93 sub-command is not the voice prompt switch`() {
         assertNull(JblVoicePrompts.state(bytes("aa93050201000008")))
     }
 
     /**
-     * Customize ANC, read twice a week apart, byte-identically.
-     *
-     * **`a1` is the assertion that matters.** It is the only key outside `01`–`08` and
-     * it arrives LAST, so a reader that walks fixed offsets, stops at a contiguous key
-     * range, or treats a high byte as a terminator loses the ambient level — and loses it
-     * while returning a perfectly well-formed object for the other three.
+     * Customize ANC, read twice a week apart, identically. `a1` is the key to check: the
+     * only one outside `01`-`08`, and last, so fixed offsets or contiguous key ranges lose
+     * the ambient level.
      */
     @Test
     fun `customize anc decodes four sparse key value pairs`() {
@@ -111,27 +90,22 @@ class JblSettingsTest {
         )
     }
 
-    /**
-     * ⚠ **A short frame must not be read past its end**, and the length byte is the
-     * vendor's rather than this buffer's. `0d` claims six pairs where three are present;
-     * trusting it walks off the array.
-     */
+    /** A short frame is not read past its end: `0d` claims six pairs where three are present. */
     @Test
     fun `a customize anc frame that overclaims its length is refused`() {
         assertNull(JblAdvancedAnc.state(bytes("aa910d22010104070501")))
     }
 
     /**
-     * ⚠ The `aa 91` MODE reply has the same command byte and a different grammar — fixed
-     * slots, sub-command `12`. Decoding it here would report an ANC tuning built out of
-     * the three mode slots.
+     * The `aa 91` mode reply (fixed slots, sub-command `12`) shares the command byte and
+     * must not decode as ANC tuning.
      */
     @Test
     fun `the anc mode reply is not customize anc`() {
         assertNull(JblAdvancedAnc.state(bytes("aa910712010002000300")))
     }
 
-    /** 2026-08-16 23:29, sent once by agreement — the whole command, with no payload. */
+    /** Sent once, by agreement: the whole command, no payload. */
     @Test
     fun `power off is three bytes`() {
         assertEquals("aa9700", hex(JblPowerOff.off().bytes))
@@ -139,7 +113,7 @@ class JblSettingsTest {
 
     // ---- equaliser ---------------------------------------------------------
 
-    /** 20:35:49 — the answer to `aa a2 02 01 ff`, as the headphones were found. */
+    /** 20:35:49: the answer to `aa a2 02 01 ff`, as found. */
     private val flat = bytes(JblFrames.FLAT)
 
     @Test
@@ -161,13 +135,9 @@ class JblSettingsTest {
     }
 
     /**
-     * ✅ **The whole point of building a write from the frame that was read.**
-     *
-     * Given the flat curve the device reported, asking for the JAZZ gains produces
-     * the vendor app's frame **byte for byte** — including the thirteen bytes nobody
-     * here can explain and the trailing `01` the length byte does not count. That is
-     * the strongest evidence available that the encoder is right: it was not written
-     * to match the app's frame, and it matches the app's frame.
+     * A write built from the flat curve the device reported, with the JAZZ gains, equals
+     * the vendor app's frame byte for byte, including the thirteen undecoded bytes and the
+     * trailing `01` the length does not count.
      */
     @Test
     fun `a write is byte-identical to the vendor app's`() {
@@ -179,9 +149,8 @@ class JblSettingsTest {
     }
 
     /**
-     * The restore path: flat written back over jazz is the frame the device started
-     * on, from the table byte onward. ⚠ Only the operator differs, `00` for a write
-     * where the read carried `02`, which is the one byte a write must change.
+     * Writing flat over jazz reproduces the device's original frame from the table byte on;
+     * only the operator differs (`00` write, `02` read).
      */
     @Test
     fun `writing flat back rebuilds the frame the device was found in`() {
@@ -192,13 +161,9 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ **A template must be something the device SAID, not something we sent.**
-     *
-     * [JblFrames.JAZZ_SENT] is a perfectly well-formed curve frame that differs from
-     * the echo only in its operator byte, and building from it is refused. That looks
-     * pedantic until it is the reason a write is never composed from another write:
-     * the chain would then carry an operator nobody read back, and the one thing this
-     * encoder promises is that every byte it does not understand came off the wire.
+     * The template must be a frame the device sent: [JblFrames.JAZZ_SENT] differs from the
+     * echo only in its operator and is refused, so a write is never built from another
+     * write.
      */
     @Test
     fun `a frame we sent is not a template for the next one`() {
@@ -207,12 +172,9 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ **The 196-byte `c9` table is not a user curve**, and it is LONGER than one.
-     *
-     * A guard that only checked the array was big enough would pass this and decode
-     * ten of someone else's records as the equaliser — a plausible-looking answer to
-     * a question about something else, which is the failure this repo keeps meeting.
-     * The length byte is what separates them.
+     * The 196-byte `c9` table is not a user curve, and is longer than one: a size check
+     * alone would decode ten of its records as the equaliser. The length byte separates
+     * them.
      */
     @Test
     fun `another aa a2 table is refused`() {
@@ -221,12 +183,9 @@ class JblSettingsTest {
     }
 
     /**
-     * A curve with an unsolicited battery frame glued on is rejected.
-     *
-     * **This device really does glue frames** — [JblFrames.FEATURE_03_OFF_THEN_BATTERY]
-     * is one off the wire. The old guard checked the low length byte and the size
-     * floor, so a glued curve passed both and decoded as if nothing were appended. The
-     * declared length now has to account for the whole buffer.
+     * A curve with a battery frame glued on is rejected
+     * ([JblFrames.FEATURE_03_OFF_THEN_BATTERY] is such a frame): the declared length must
+     * cover the whole buffer.
      */
     @Test
     fun `a curve with another frame glued on is not a curve`() {
@@ -236,24 +195,15 @@ class JblSettingsTest {
         assertNull(JblEq.curve(glued))
     }
 
-    /**
-     * A truncated read is rejected rather than half-decoded.
-     *
-     * The declared length still says 116 while 96 bytes remain, which is exactly what
-     * a short GATT read looks like before reassembly.
-     */
+    /** A truncated read is rejected: the length says 116 while 96 bytes remain. */
     @Test
     fun `a truncated curve is not a curve`() {
         assertNull(JblEq.curve(flat.copyOf(100)))
     }
 
     /**
-     * `04` is Rock, and no id is "User".
-     *
-     * ⚠ **This pins an off-by-one that shipped.** `EnumEqPresetIdx`, a different SDK
-     * in the same APK, puts a `USER` at `04` and pushes Rock, Piano, Club and Studio
-     * one place up. `EQSettings2` — whose ids this device answers with, and whose
-     * sibling parses the frame — does not have it.
+     * `04` is Rock, and no id is "User": `EnumEqPresetIdx` (another SDK) has `USER` at `04`;
+     * `EQSettings2`, which this device's ids follow, does not.
      */
     @Test
     fun `the preset ids follow the enum this device answers in`() {
@@ -269,7 +219,7 @@ class JblSettingsTest {
         assertNull(JblEq.set(bytes("aa22023101"), JblCurveTable(0), List(10) { 0f }))
     }
 
-    /** The named curves are the two whose bytes exist, and they are those bytes. */
+    /** The named curves are the two whose bytes exist, and are those bytes. */
     @Test
     fun `the offered curves are the captured ones`() {
         assertEquals(listOf("Flat", "Jazz"), JBL_CURVES.map { it.first })
@@ -280,37 +230,26 @@ class JblSettingsTest {
     // ---- max volume limiter -------------------------------------------------
 
     /**
-     * 22:14:26 — from the vendor app's OWN connect sweep, never driven by us.
-     *
-     * **Both payload bytes are `01`, so this frame alone cannot say which is the
-     * status.** The offset comes from the SDK's `SafeSoundCmd`, calibrated against
-     * `SpeakToChatCmd` whose two offsets match Smart Talk's driven values. Reading a
-     * single agreeing byte as a mapping is what made `38` look like Auto Play & Pause
-     * earlier the same day; this is that mistake refused a second time.
+     * 22:14:26, from the vendor app's connect sweep. Both payload bytes are `01`, so the
+     * offset comes from `SafeSoundCmd` (checked against `SpeakToChatCmd`).
      */
     @Test
     fun `the volume limiter is read, and its offset is the SDK's`() {
-        // ✅ Both frames are now REAL: driven 23:29:49 and 23:29:58, once, by
-        // agreement. The off frame is what the connect sweep could not supply —
-        // there both payload bytes were `01`, so index 4 and index 5 were
-        // indistinguishable and the SDK's offset was the only evidence. Here index
-        // 5 moves and index 4 does not, which is that offset measured.
+        // Both frames are real (sent once, by agreement): in the off frame index 5 changes
+        // and index 4 does not, which measures the SDK's offset.
         assertEquals(true, JblSafeSound.state(bytes("aaa503020101")))
         assertEquals(false, JblSafeSound.state(bytes("aaa503020100")))
         assertEquals("aaa50101", hex(JblSafeSound.get().bytes))
     }
 
-    /** There is no writer, and that is the design — see [JblSafeSound]. */
+    /** No writer, by design; see [JblSafeSound]. */
     @Test
     fun `a foreign frame is not a volume limit`() {
         assertNull(JblSafeSound.state(bytes("aaa00702010002640300")))
         assertNull(JblSafeSound.state(bytes("aaa50302")))
     }
 
-    /**
-     * ⚠ The preset list is only worth having if its indices line up with the ids the
-     * device actually sends, so that is what is asserted — not its length.
-     */
+    /** The preset names' indices match the ids the device sends. */
     @Test
     fun `the preset names are indexed by the id on the wire`() {
         assertEquals("Off", JBL_EQ_PRESETS[JblEq.curve(flat)!!.table])
@@ -319,20 +258,14 @@ class JblSettingsTest {
 
     @Test
     fun `the feature keys read what the headphones answered`() {
-        // Both frames are off the wire, and they disagree in the value
-        // byte only — which is what makes them worth having as a pair.
+        // Both off the wire, differing only in the value byte.
         val leAudio = bytes(JblFrames.FEATURE_LE_AUDIO_OFF)
         val auracast = bytes(JblFrames.FEATURE_AURACAST_ON)
         assertEquals(false, JblFeature.state(leAudio, JblFeature.Key.LE_AUDIO))
         assertEquals(true, JblFeature.state(auracast, JblFeature.Key.AURACAST))
     }
 
-    /**
-     * ⚠ Asking the wrong key must be null, not the other key's value.
-     *
-     * A get answers about one key, so a reader that ignored the key byte would report
-     * Auracast's state under LE Audio's name and be right half the time.
-     */
+    /** Asking for the wrong key is null, not the other key's value. */
     @Test
     fun `a key that is not in the frame is unknown, not false`() {
         val leAudio = bytes(JblFrames.FEATURE_LE_AUDIO_OFF)
@@ -342,14 +275,9 @@ class JblSettingsTest {
     }
 
     /**
-     * The real glued reply decodes to key `03` and ignores the battery frame behind it.
-     *
-     * ⚠ This one does NOT prove the length bound, and saying so matters: with the
-     * bound removed it still answers null for `0x25`, because the battery frame's
-     * `0d` reads as a 13-byte value that runs off the end and fails the size check
-     * anyway. It is here because it is the frame that actually arrived — see
-     * [a trailing frame that parses as a triple is still out of bounds] for the
-     * assertion that the bound is load-bearing.
+     * The real glued reply decodes key `03` and ignores the battery frame after it. This
+     * does not prove the length bound (without it, the battery's `0d` still fails the size
+     * check); [a trailing frame that parses as a triple is still out of bounds] does.
      */
     @Test
     fun `a concatenated battery frame decodes as its first frame`() {
@@ -359,13 +287,9 @@ class JblSettingsTest {
     }
 
     /**
-     * **The length bound, measured by ablation.**
-     *
-     * `05 01 01` behind a complete `aa b1` status is a well-formed key/size/value
-     * triple in its own right. Walk to the end of the buffer and key `05` "exists"
-     * and reads true; stop at the length byte and it is correctly unknown. Removing
-     * the bound flips this assertion and nothing else in this file, which is the
-     * whole reason it is written down separately.
+     * The length bound: `05 01 01` after a complete `aa b1` status is a valid triple. Read
+     * to the end of the buffer and key `05` reads true; stop at the length and it is
+     * unknown. Removing the bound fails only this test.
      */
     @Test
     fun `a trailing frame that parses as a triple is still out of bounds`() {
@@ -376,18 +300,18 @@ class JblSettingsTest {
 
     @Test
     fun `the feature frames are the ones the vendor app builds`() {
-        // Byte-identical to GetSetFeatureCmd.getLeAudioStatus / getAuracastStatus,
-        // and getLeAudioStatus is the one confirmed against the device.
+        // Byte-identical to GetSetFeatureCmd.getLeAudioStatus / getAuracastStatus;
+        // getLeAudioStatus was confirmed on the device.
         assertEquals("aab103000100", hex(JblFeature.get(JblFeature.Key.LE_AUDIO).bytes))
         assertEquals("aab103000200", hex(JblFeature.get(JblFeature.Key.AURACAST).bytes))
-        // setLeAudioStatus(true) — built, never sent. See [JblFeature.set].
+        // setLeAudioStatus(true): built, never sent ([JblFeature.set]).
         assertEquals("aab10401010101", hex(JblFeature.set(JblFeature.Key.LE_AUDIO, true).bytes))
         assertEquals("aab10401010100", hex(JblFeature.set(JblFeature.Key.LE_AUDIO, false).bytes))
     }
 
     // ---- spatial sound -----------------------------------------------------
 
-    /** 11:11:28 / :35 / :43 — three picks, three replies, one byte apart. */
+    /** 11:11:28, :35, :43: three picks, three replies, one byte apart. */
     @Test
     fun `the spatial mode is read from the last byte`() {
         val movie = bytes(JblFrames.SPATIAL_MOVIE_ON)
@@ -398,12 +322,7 @@ class JblSettingsTest {
         assertEquals(Spatial(on = true, mode = SpatialMode.MUSIC), JblSpatial.state(music))
     }
 
-    /**
-     * 11:11:53 and the 10:40:01 cold read, which are the same bytes.
-     *
-     * ⚠ Off still carries a mode. A reader that treated `on = false` as "no mode" would
-     * lose the user's choice every time the feature was switched off.
-     */
+    /** 11:11:53 and the 10:40:01 cold read, the same bytes. Off still carries a mode. */
     @Test
     fun `switched off still names a mode`() {
         assertEquals(
@@ -423,32 +342,23 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ A frame for another command must not be read as a spatial one.
-     *
-     * **The obvious version of this test proved nothing and was replaced.** It used
-     * the real Smart Talk reply `aa 9f 03 02 00 05`, which has the same length and
-     * shape and differs in the command byte — but deleting the command check from
-     * [JblSpatial.state] left it passing, because `05` is not a mode and the *mode*
-     * check rejected it. Ablated and confirmed: the assertion could not fail.
-     *
-     * No captured frame can do this job. Smart Talk's last byte is its timeout, only
-     * ever `05`, `0f` or `14`, and none of those is a valid mode — so the frame below
-     * is SYNTHETIC on purpose: Smart Talk's command with a byte that would decode as
-     * Music. It is the only shape that isolates the command check, and with that check
-     * removed it reads as `on, MUSIC`.
+     * A frame for another command is not read as spatial. Synthetic on purpose: Smart
+     * Talk's real reply ends in a timeout that is never a valid mode, so the mode check
+     * rejects it even without the command check. This frame (Smart Talk's command, a byte
+     * that decodes as Music) isolates the command check.
      */
     @Test
     fun `another command with the same shape is refused`() {
         assertNull(JblSpatial.state(bytes("aa9f03020101")))
-        // And the real one, which is refused for a different reason — both are wanted.
+        // The real one, refused for a different reason.
         assertNull(JblSpatial.state(bytes("aa9f03020005")))
-        // The set operator is not the status operator, and a set is not a reply.
+        // A set is not a reply.
         assertNull(JblSpatial.state(bytes("aa9d03000101")))
-        // Truncated: the mode byte is missing.
+        // Truncated: no mode byte.
         assertNull(JblSpatial.state(bytes("aa9d030201")))
     }
 
-    /** An unknown mode is not silently turned into Music. */
+    /** An unknown mode does not become Music. */
     @Test
     fun `a mode byte nobody has seen reads as null`() {
         assertNull(JblSpatial.state(bytes("aa9d03020104")))
@@ -468,10 +378,7 @@ class JblSettingsTest {
     }
 
     /**
-     * The cold-launch read, which is the frame that carried the answer all along.
-     *
-     * ⚠ Its `02` reads as an unexplained constant until the slider is moved: with the
-     * level never changed, a level byte and a constant are indistinguishable.
+     * The cold-launch read. Its `02` (Mid) looks like a constant until the slider moves.
      */
     @Test
     fun `switched off still names a level`() {
@@ -497,12 +404,9 @@ class JblSettingsTest {
     }
 
     /**
-     * Same discipline as the spatial one, and for the same reason.
-     *
-     * `aa 9d 03 02 01 01` is Spatial Sound: same length, same operator, and its bytes
-     * are a VALID level and a valid on — so only the command byte separates them. A
-     * real captured frame from another command would not isolate this, which is why
-     * this one is chosen rather than found.
+     * Synthetic for the same reason as the spatial test: Spatial's `aa 9d 03 02 01 01` has
+     * the same length and operator and valid values, so only the command byte separates
+     * them.
      */
     @Test
     fun `a spatial frame is not read as voiceaware`() {
@@ -511,7 +415,7 @@ class JblSettingsTest {
         assertNull(JblVoiceAware.state(bytes("aa98030202")))
     }
 
-    /** `04` is not a level, and must not become one. */
+    /** `04` is not a level. */
     @Test
     fun `a level byte nobody has seen reads as null`() {
         assertNull(JblVoiceAware.state(bytes("aa9803020401")))
@@ -521,10 +425,7 @@ class JblSettingsTest {
     // ---- smart talk --------------------------------------------------------
 
     /**
-     * The captured frame, which is also the one this repo once drove by mistake.
-     *
-     * ⚠ Off still names a hold, exactly as [JblFrames.SPATIAL_OFF_MUSIC] still names a mode —
-     * so the same reasoning applies: `off` is not `no timeout`.
+     * The captured frame. Off still names a hold, as [JblFrames.SPATIAL_OFF_MUSIC] names a mode.
      */
     @Test
     fun `smart talk carries its hold while switched off`() {
@@ -556,11 +457,8 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ Chosen, not captured, for the reason the spatial version of this spells out.
-     *
-     * `aa 98 03 02 01 05` is VoiceAware's command wearing Smart Talk's shape, with an
-     * `on` byte and a byte that IS a valid hold — so nothing but the command check can
-     * reject it. Ablated: delete that check and this reads as `on, 5 s`.
+     * Synthetic: VoiceAware's command in Smart Talk's shape with a valid hold, so only the
+     * command check can reject it.
      */
     @Test
     fun `another command with the same shape is not read as smart talk`() {
@@ -570,7 +468,7 @@ class JblSettingsTest {
         assertNull(JblSmartTalk.state(bytes("aa9f030200")))
     }
 
-    /** `0a` is not one of the three holds the device offers. */
+    /** `0a` is not one of the device's three holds. */
     @Test
     fun `a hold nobody has seen reads as null`() {
         assertNull(JblSmartTalk.state(bytes("aa9f0302010a")))
@@ -593,11 +491,8 @@ class JblSettingsTest {
     }
 
     /**
-     * Same discipline again: `aa 9f 02 02 01` is Smart Talk's command in this
-     * command's shape, and every byte but the command is one this reader accepts.
-     *
-     * The length check earns its place separately — `aa 9e 03 02 01` would put the
-     * payload where a three-byte command keeps its first field.
+     * `aa 9f 02 02 01` is Smart Talk's command in this shape; only the command check
+     * rejects it. `aa 9e 03 02 01` tests the length check.
      */
     @Test
     fun `another command with the same shape is not read as low volume eq`() {
@@ -609,7 +504,7 @@ class JblSettingsTest {
 
     // ---- smart audio & video -----------------------------------------------
 
-    /** The three frames the vendor app sends, and nothing else. */
+    /** The three frames the vendor app sends. */
     @Test
     fun `the smart av frames are the ones the vendor app builds`() {
         assertEquals("aa8108000135009600ffff", hex(JblSmartAv.set(SmartAv.AUDIO).bytes))
@@ -626,9 +521,7 @@ class JblSettingsTest {
     }
 
     /**
-     * **Off and Audio differ in ONE byte**, `e6` against `96`, and they are otherwise
-     * the same six numbers. A reader matching a prefix, or any byte but the third pair,
-     * cannot tell them apart — so the whole payload is compared.
+     * Off and Audio differ in one byte (`e6` vs `96`), so the whole payload is compared.
      */
     @Test
     fun `off and audio are separated by their third value`() {
@@ -637,12 +530,8 @@ class JblSettingsTest {
     }
 
     /**
-     * ⚠ A payload nobody has captured is null, not the nearest match.
-     *
-     * `a0` is the value a stated prediction said Video-off would carry. It never
-     * appeared on the wire, and a reader that rounded to the closest known frame would
-     * have reported it as a state the device was not in — which is how the prediction
-     * would have been "confirmed" by its own decoder.
+     * An uncaptured payload is null, not the nearest match. `a0` was once predicted for
+     * Video-off and never seen.
      */
     @Test
     fun `an unknown payload is not rounded to the nearest state`() {

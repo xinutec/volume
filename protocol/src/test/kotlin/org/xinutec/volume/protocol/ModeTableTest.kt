@@ -18,7 +18,7 @@ class ModeTableTest {
         assertNull(table.mode(null))
     }
 
-    /** ⚠ Thrown before a frame exists, so the controller says "not sent" and keeps the link. */
+    /** Thrown before a frame exists, so the controller says "not sent" and keeps the link. */
     @Test(expected = IllegalArgumentException::class)
     fun `a mode it lacks is refused`() {
         table.byte(AncMode.AMBIENT)

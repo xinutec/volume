@@ -5,12 +5,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Fixtures are **real frames** from the capture of Sony Headphones
- * Connect (`docs/sony-settings.md`), payloads only — the `3e0c…3c` framing and the
- * acks are stripped.
- *
- * ⚠ Hand-written fixtures have certified two bugs in this repo already (a Sony
- * checksum and a Bose name without its leading `00`), so nothing here is invented.
+ * Fixtures are real frames from the Sony Headphones Connect capture
+ * (`docs/sony-settings.md`), payloads only (framing and acks stripped). Hand-written
+ * fixtures have hidden bugs here before, so none are invented.
  */
 class SonyEqTest {
     private fun bytes(hex: String) =
@@ -26,13 +23,9 @@ class SonyEqTest {
     }
 
     /**
-     * Captured at 18:57:24, the last frame of a band dragged back up
-     * to +6 in Sony Headphones Connect.
-     *
-     * **The `ff` is the assertion.** Byte for byte this is what the driver had
-     * been sending for a day except for that one field, where it put the slot's own
-     * id — and the XM4 acked and dropped every one of those. If this test ever goes
-     * green with a preset id there, the levels have stopped moving.
+     * 18:57:24, the last frame of a band dragged back to +6 in Sony Headphones Connect. The
+     * `ff` is the point: with the slot's own id there instead, the XM4 acks and drops the
+     * write.
      */
     @Test
     fun `a levels write carries UNSPECIFIED, never the selected preset`() {
@@ -40,7 +33,7 @@ class SonyEqTest {
         assertEquals("5801ff060d0a0a0c0e10", f.joinToString("") { "%02x".format(it) })
     }
 
-    /** Captured at 11:01:41: preset `a1`, six levels, all flat. */
+    /** 11:01:41: preset `a1`, six levels, all flat. */
     @Test
     fun `a flat preset decodes to all zero dB`() {
         val s = SonyEq.state(bytes("5901a1060a0a0a0a0a0a"))!!
@@ -49,9 +42,8 @@ class SonyEqTest {
     }
 
     /**
-     * Captured at 11:02:00, and the one that proves the offset. Raw
-     * `00 0e 0d 0b 0c 00` is not a plausible dB curve; minus ten it is
-     * −10, +4, +3, +1, +2, −10, which is.
+     * 11:02:00, which pins the offset: raw `00 0e 0d 0b 0c 00` minus ten is -10, +4, +3,
+     * +1, +2, -10.
      */
     @Test
     fun `levels are offset by ten, so the wire is unsigned and the domain is not`() {
@@ -60,16 +52,13 @@ class SonyEqTest {
         assertEquals(listOf(-10, 4, 3, 1, 2, -10), s.levels)
     }
 
-    /** ⚠ Six, not five: CLEAR BASS is the first, and the app draws it separately. */
+    /** Six levels, not five: CLEAR BASS first, drawn separately by the app. */
     @Test
     fun `there are six levels for five drawn bands`() {
         assertEquals(6, SonyEq.state(bytes("5901a1060a0a0a0a0a0a"))!!.levels.size)
     }
 
-    /**
-     * ⚠ A capture is full of frames that are not the reply. Decoding one
-     * optimistically is how "answers nothing" becomes a confident wrong reading.
-     */
+    /** Frames that are not the reply decode to null. */
     @Test
     fun `frames that are not an EQ state decode to null`() {
         assertNull(SonyEq.state(bytes("6702010201000a"))) // an ANC state
@@ -79,13 +68,9 @@ class SonyEqTest {
     }
 
     /**
-     * Captured at 11:01:41. The frequencies match the app's own axis labels, which
-     * is the independent check — they were not read off this frame.
-     *
-     * **The UNESCAPED payload**, as [SonyFrame.decodeAll] returns it. This fixture
-     * was originally the wire bytes, ending `01 3d 2e 80`, and asserted 15662 for the
-     * top band — a number the driver could never produce, close enough to "16k" to
-     * survive review. See [SonyFrameTest] for the frame it comes out of.
+     * 11:01:41. The frequencies match the app's axis labels, which were not read off this
+     * frame. This is the unescaped payload ([SonyFrame.decodeAll]); the wire bytes end
+     * `01 3d 2e 80` and read raw give 15662 for the top band ([SonyFrameTest]).
      */
     @Test
     fun `the capability frame carries the band centre frequencies`() {
@@ -100,10 +85,7 @@ class SonyEqTest {
 }
 
 class SonyEqPresetsTest {
-    /**
-     * The three the card offers are the USER slots, not three of Sony's named curves —
-     * which is the whole reason `preset 160` read as a raw number with no meaning.
-     */
+    /** The three presets the card offers are the user slots, not named curves. */
     @Test
     fun `the ids the card offers are Custom and the two user slots`() {
         assertEquals("Custom", SonyEqPresets.name(0xa0))
@@ -111,7 +93,7 @@ class SonyEqPresetsTest {
         assertEquals("User Setting 2", SonyEqPresets.name(0xa2))
     }
 
-    /** Sony's named curves live in their own range, nowhere near the user slots. */
+    /** Sony's named curves are in their own range, apart from the user slots. */
     @Test
     fun `the named curves are known too`() {
         assertEquals("Bright", SonyEqPresets.name(0x10))
@@ -119,18 +101,14 @@ class SonyEqPresetsTest {
         assertEquals("Rock", SonyEqPresets.name(0x01))
     }
 
-    /**
-     * ⚠ An unknown id must come back null so the caller can fall back to the number.
-     * Naming one we do not know would be inventing it, which is what the number was
-     * protecting against in the first place.
-     */
+    /** An unknown id is null, so the caller shows the number. */
     @Test
     fun `an id outside the table has no name`() {
         assertNull(SonyEqPresets.name(0x42))
         assertNull(SonyEqPresets.name(0xa9))
     }
 
-    /** `ff` is the write-time "leave the selection alone" byte, not a slot to offer. */
+    /** `ff` is the write-time "leave the selection alone" byte, not a slot. */
     @Test
     fun `the unspecified byte is not offered as a preset`() {
         assertNull(SonyEqPresets.name(0xff))
@@ -138,21 +116,14 @@ class SonyEqPresetsTest {
 }
 
 /**
- * `50 01 01` → `51 01 …`, captured off the WH-1000XM4.
- *
- * ⚠ **The frame is real and the read that produced it is NOT reliable.** It came from a
- * one-shot `probe.sh send`; the identical call a minute later drew "nothing in 3000ms",
- * and an earlier one-shot `56 01` drew `a9 01 00` — an unsolicited playback
- * notification, not an answer. Sony needs a session that acks. That is why the decoder
- * is tested against the bytes and the DRIVER is what asks.
+ * `50 01 01` -> `51 01 ...`, from the WH-1000XM4. The frame is real, but it came from a
+ * one-shot `probe.sh send` that did not repeat (Sony needs an acked session), so the
+ * decoder is tested on the bytes and the driver does the asking.
  */
 class SonyEqCapabilityTest {
     private val xm4 = "5101 0615 0c 0000 1000 1100 1200 1300 1400 1500 1600 1700 a000 a100 a200"
 
-    /**
-     * The twelve the XM4 reports. `0xa0`–`0xa2` are the three the card offered before
-     * this existed, so the eight named curves and Off were the missing rows.
-     */
+    /** The twelve presets the XM4 reports; `0xa0`-`0xa2` are the three offered before. */
     @Test
     fun `the capability names every preset the device supports`() {
         assertEquals(
@@ -161,7 +132,7 @@ class SonyEqCapabilityTest {
         )
     }
 
-    /** ⚠ A truncated or foreign frame yields nothing, never a short list read as complete. */
+    /** A truncated or foreign frame yields null, never a short list. */
     @Test
     fun `a frame that is not a capability reply decodes to nothing`() {
         assertNull(SonyEqCapability.presets(Hex.parse("5701 a2 06 0d0a0a0c0e10")))
@@ -169,7 +140,7 @@ class SonyEqCapabilityTest {
         assertNull(SonyEqCapability.presets(Hex.parse("5101")))
     }
 
-    /** The request carries the display language, so it is three bytes, not two. */
+    /** The request carries the display language: three bytes, not two. */
     @Test
     fun `the request asks in a language`() {
         assertEquals("50 01 01", Hex.format(SonyEqCapability.get().bytes))

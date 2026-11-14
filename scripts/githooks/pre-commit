@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# The runner is the hook. What to show on success, what exit 2 means, what a
-# signal death left unjudged — the gate says each itself, so this only starts
-# it on this repository's table. `?ref=HEAD`: a plain path would build the
-# neighbour's WORKING TREE, and a session mid-edit in dev-lint would fail this
-# gate for a reason no commit here explains.
+# Runs the gate on this repository's table; the gate reports its own results.
+# `?ref=HEAD`: a plain path would build dev-lint's working tree, so someone mid-edit
+# there could fail this gate.
 set -euo pipefail
 exec nix run "git+file:../dev-lint?ref=HEAD#gate" -- . gate.json

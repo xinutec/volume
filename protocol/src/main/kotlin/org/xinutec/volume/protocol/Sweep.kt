@@ -1,13 +1,9 @@
 package org.xinutec.volume.protocol
 
 /**
- * Builds the packet list for a read-surface sweep.
- *
- * The point of a sweep is to find which `(block, function)` pairs a device answers
- * at all, so the app can be built against what exists rather than against a guess.
- * Kept separate from the socket work so the packets can be asserted in a unit test
- * — a sweep that silently builds Set-shaped packets would be writing arbitrary
- * settings to headphones on someone's head.
+ * Builds the packets for a read-surface sweep: which `(block, function)` pairs a device
+ * answers. Separate from the socket work so tests can check that no packet is
+ * Set-shaped.
  */
 object Sweep {
     /** Inclusive byte range, parsed from `"00-12"` or a single `"04"`. */
@@ -21,12 +17,9 @@ object Sweep {
     }
 
     /**
-     * Bose: `[function block][function][operator][payload length]`.
-     *
-     * Operator is hard-wired to `0x01` (Get) and the length to `0x00`. Neither is a
-     * parameter, deliberately: those two bytes are the whole safety argument for
-     * running this against live headphones, and a caller that could vary them would
-     * eventually vary them.
+     * Bose: `[function block][function][operator][payload length]`. Operator fixed at `0x01`
+     * (Get) and length at `0x00`, deliberately not parameters: they are what makes a sweep
+     * safe on live headphones.
      */
     fun bose(blocks: IntRange, functions: IntRange): List<OutFrame> =
         blocks.flatMap { b ->
@@ -34,22 +27,19 @@ object Sweep {
         }
 
     /**
-     * Fast Pair message stream (JBL, JLab): `[group][code][length: 2 bytes BE]`.
+     * Fast Pair message stream (JBL, JLab): `[group][code][length: 2 bytes BE]`, length
+     * zero. Not a safety guarantee: this protocol has no Get, so a zero-length body is a
+     * message (the device answers `ff 01`).
      *
-     * Length is hard-wired to zero. Unlike [bose] that is **not** a safety argument —
-     * this protocol has no Get operator, so a zero-length body is a message, not a
-     * read, and the device answers `ff 01` (acknowledged) rather than "unsupported".
-     *
-     * ⚠ **Group `04` is Device Action, whose first code rings the headphones.** A
-     * sweep that walks into it will ring whatever is on your head. Range-limit to the
-     * group being investigated rather than walking `00`–`12`.
+     * Group `04` is Device Action; its first code rings the headphones. Limit the range to
+     * the group under study.
      */
     fun fastPair(groups: IntRange, codes: IntRange): List<OutFrame> =
         groups.flatMap { g ->
             codes.map { c -> OutFrame(byteArrayOf(g.toByte(), c.toByte(), 0x00, 0x00)) }
         }
 
-    /** ⚠ Refuses a protocol with no sweep here: the Sony's tables are not walked. */
+    /** Refuses protocols without a sweep here; the Sony's tables are not walked. */
     fun packets(
         protocol: Channels.Protocol,
         blocks: IntRange,

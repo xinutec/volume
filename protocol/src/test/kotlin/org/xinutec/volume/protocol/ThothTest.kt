@@ -8,18 +8,11 @@ import org.junit.Test
 import java.io.IOException
 
 /**
- * The thoth contract, against what the server actually said.
- *
- * Every JSON body below was read off the live service with `curl`, and
- * the refusal text is the one it returned to an over-ceiling request. ⚠ **That
- * particular refusal can no longer happen** — thoth dropped its volume ceiling on
- * 2026-09-12 — but the body is kept because what it tests is that ANY 400 reaches the
- * caller in the server's own words, and a real one beats an invented one. **The
- * substitution is confined to device identifiers** — the two speakers' Bluetooth
- * addresses, the microphone's serial, and the two opaque UUIDs — because this
- * repository is public and those name hardware that is not its subject. Field names,
- * key order, number formatting and the refusal wording are verbatim, which is what
- * these tests are for.
+ * The thoth contract, against bodies read off the live service with `curl`. The refusal
+ * text is from a volume-ceiling refusal (the server no longer has a ceiling); it tests
+ * that any 400 reaches the caller in the server's words. Device identifiers (speaker
+ * addresses, the mic's serial, two UUIDs) are substituted for this public repo; field
+ * names, order, number formatting and wording are verbatim.
  */
 class ThothTest {
     private val pairJson =
@@ -54,10 +47,10 @@ class ThothTest {
             """{"host":"picade3","status":"offline"},""" +
             """{"host":"picade4","status":"offline"}]}"""
 
-    /** The `ceiling` field, for the tests that take it away again. */
+    /** The `ceiling` field, for the tests that remove it. */
     private val ceilingField = """"ceiling":0.65,"""
 
-    /** Verbatim from a `POST /api/picades` the server refused. */
+    /** From a `POST /api/picades` the server refused. */
     private val refusalText =
         "volume 0.9 exceeds the ceiling of 0.65 — thoth will not set a level that loud (see #787)"
 
@@ -77,9 +70,8 @@ class ThothTest {
     }
 
     /**
-     * ⚠ **The captured body still carries `ceiling` and this app no longer reads it.**
-     * thoth published one until 2026-09-12; a field that outlives its reader must be
-     * read past rather than trip the parse, which is what this asserts.
+     * The captured body still has `ceiling`, which the app no longer reads; it must not break the
+     * parse.
      */
     @Test
     fun `a field this app stopped reading does not break the parse`() {
@@ -124,9 +116,8 @@ class ThothTest {
     }
 
     /**
-     * ⚠ The `has`-vs-`optInt` trap, from the live data: picade0 is online at raw 0.
-     * Read with `optInt` that is indistinguishable from a cabinet that reported no
-     * level at all, and the reading would have been thrown away.
+     * `has` vs `optInt`, from live data: picade0 is online at raw 0, which `optInt` cannot
+     * tell from no level.
      */
     @Test
     fun `a cabinet silent at zero is a reading, not a missing one`() {
@@ -163,7 +154,7 @@ class ThothTest {
         assertEquals("host key not known", c.note)
     }
 
-    /** A status this app has never seen must not read as "off". */
+    /** An unknown status does not read as "off". */
     @Test
     fun `an unknown status says so`() {
         val c = one("""{"host":"picade0","status":"rebooting"}""")
@@ -183,9 +174,7 @@ class ThothTest {
 
     @Test
     fun `picking an input with no pin standing just switches it`() {
-        // Escaped rather than raw: a raw literal ending in four quotes gives the
-        // LAST three to the terminator, so `""""pinned":""""` is `"pinned":"` — an
-        // unterminated key that fails as a JSON error rather than as a wrong answer.
+        // Escaped: a raw literal ending in four quotes gives the last three to the terminator.
         val unpinned =
             ThothWire.input(
                 inputJson.replace("\"pinned\":\"$micUid\"", "\"pinned\":\"\""),
@@ -239,7 +228,7 @@ class ThothTest {
         assertEquals("HTTP 500", (e as ThothRefused).reason)
     }
 
-    /** Unreachable is not refused, and the client must not turn one into the other. */
+    /** Unreachable is not refused. */
     @Test
     fun `a dead host surfaces as the transport's own failure`() {
         val client =
@@ -316,7 +305,7 @@ class ThothTest {
         assertEquals("Not reachable at h — off this network?", ThothScreen.away("h").trouble)
     }
 
-    /** Reached, but the pair read failed on its own — not a card with nothing in it. */
+    /** Reached, but the pair read failed alone: shown as away, not an empty card. */
     @Test
     fun `live with no pair is still trouble`() {
         val s = live().copy(pair = null)

@@ -11,21 +11,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Find a device's **current** LE address.
+ * Finds a device's current LE address. These headphones advertise a rotating private
+ * address, so bonded lists, Fast Pair greetings and old notes go stale; a direct
+ * connect to a stale address waits 45 s and returns status 135.
  *
- * ⚠ These headphones advertise a resolvable private address that rotates, so the
- * address in a bonded-device list, in a Fast Pair greeting, or in yesterday's notes
- * is not the one to connect to today. A direct connect to a stale address does not
- * fail cleanly either — it sat for 45 s and returned status 135, which reads like a
- * protocol problem rather than "that address is nobody".
- *
- * Matching is on anything advertised — name, service UUID, or service-data bytes —
- * because which of those a device offers is not knowable in advance. The JBL puts
- * its name in the scan *response*, which is a separate packet from the
- * advertisement; see the merge note in [run].
+ * Matches on name, service UUID or service-data bytes, since devices differ. The JBL
+ * puts its name in the scan response, a separate packet ([run] merges them).
  */
 object Scan {
-    /** What one advertising device looked like, flattened for printing. */
+    /** One advertising device, flattened for printing. */
     data class Seen(
         val address: String,
         val name: String?,
@@ -34,15 +28,13 @@ object Scan {
         /** Service data by 16-bit UUID short code, hex. Fast Pair's `fe2c` is here. */
         val serviceData: Map<String, String>,
         /**
-         * ⚠ **Connect through THIS, not through `getRemoteDevice(address)`.** The
-         * address here is a random one, and a device built from the string is assumed
-         * public — the connection then fails with status 135 after the full timeout,
-         * which reads like a protocol fault rather than "wrong address type". The
-         * object the scanner hands out carries the type with it.
+         * Connect through this, not `getRemoteDevice(address)`: the address is random, and a
+         * device built from the string is assumed public (status 135 after the timeout). The
+         * scanner's object carries the address type.
          */
         val device: BluetoothDevice? = null,
     ) {
-        /** Fold a later sighting of the same device in, preferring whatever is known. */
+        /** Merges a later sighting of the same device, keeping what is known. */
         operator fun plus(other: Seen): Seen =
             Seen(
                 address,
@@ -68,11 +60,8 @@ object Scan {
     }
 
     /**
-     * Scan for [timeoutMs], returning every distinct device seen.
-     *
-     * Stops early once [stopWhen] matches, so resolving a known device does not cost
-     * the whole timeout. Low-latency mode deliberately: this runs for seconds under a
-     * person waiting at a terminal, not in the background on a battery.
+     * Scans for [timeoutMs], returning every distinct device, or stops once [stopWhen]
+     * matches. Low-latency mode: someone is waiting at a terminal.
      */
     fun run(
         adapter: BluetoothAdapter,
@@ -96,17 +85,14 @@ object Scan {
                             result.rssi,
                             record?.serviceUuids?.map { it.uuid.toString() }.orEmpty(),
                             record?.serviceData.orEmpty().entries.associate { (uuid, bytes) ->
-                                // Short code only: the 128-bit form of an assigned UUID
-                                // is noise, and `fe2c` is how Fast Pair is written down.
+                                // Short code only; `fe2c` is how Fast Pair is written.
                                 uuid.uuid.toString().substring(4, 8) to Hex.format(bytes)
                             },
                             result.device,
                         )
-                    // ⚠ MERGE, do not keep-first or overwrite. One device arrives as
-                    // several sightings — the advertisement and the scan response are
-                    // separate packets, and only one of them carries the name. Keeping
-                    // the first hid the JBL behind "(no name)" for a whole round of
-                    // "it must not advertise"; overwriting would hide it just as often.
+                    // Merge sightings: the advertisement and scan response are separate packets,
+                    // and
+                    // only one carries the name.
                     val merged =
                         found.compute(
                             seen.address,
@@ -137,12 +123,9 @@ object Scan {
     }
 
     /**
-     * The first advertiser matching [needle] — its name, a service UUID, or
-     * service-data bytes — as something connectable.
-     *
-     * Matching on service data is the fallback for a device advertising no name: the
-     * Fast Pair greeting gives a 3-byte model ID, and the same bytes turn up in the
-     * `fe2c` service data of the advertisement.
+     * The first advertiser matching [needle] (name, service UUID or service-data bytes), as
+     * something connectable. Service data covers devices that advertise no name: the Fast
+     * Pair model ID appears in the `fe2c` data.
      */
     fun find(adapter: BluetoothAdapter, needle: String, timeoutMs: Long): Seen? {
         val want = needle.lowercase()

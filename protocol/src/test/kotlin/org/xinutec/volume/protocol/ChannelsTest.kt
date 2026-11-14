@@ -7,10 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The fixtures are the real SDP records, read off the Pixel 9, and
- * the expectations are what each device actually answered when driven. They are
- * here rather than in a comment because the traps in this data are the kind a
- * later edit re-introduces by looking reasonable.
+ * The fixtures are real SDP records from the Pixel 9; the expectations are what each
+ * device answered when driven.
  */
 class ChannelsTest {
     private val std =
@@ -61,7 +59,7 @@ class ChannelsTest {
                 "df21fe2c-2515-4fdb-8886-f12c4d67927c",
             )
 
-    /** The QC35. Renamed by its owner, so nothing in it says "Bose". */
+    /** The QC35, renamed by its owner, so nothing in it says "Bose". */
     private val qc35 =
         std +
             setOf(
@@ -82,9 +80,8 @@ class ChannelsTest {
     }
 
     /**
-     * The trap, direction one. `9b26d8c0` identifies a QC45 and is NOT what it
-     * speaks on — four packets sent there drew silence, while the identical packet
-     * on SPP returned the firmware version.
+     * `9b26d8c0` identifies a QC45 but is not what it speaks on: packets there drew
+     * silence, the same packet on SPP returned the firmware version.
      */
     @Test
     fun `qc45 is identified by bose-music but its channel is SPP`() {
@@ -96,9 +93,8 @@ class ChannelsTest {
     }
 
     /**
-     * The trap, direction two. `df21fe2c` is on both the JBL and the JLab because
-     * both are Fast Pair certified: it identifies no vendor, and — the part that took
-     * a second pass to see — it is not a vendor channel at all.
+     * `df21fe2c` is on both the JBL and the JLab (Fast Pair): it identifies no vendor and is
+     * not a control channel.
      */
     @Test
     fun `jbl and jlab share one channel and one protocol`() {
@@ -112,7 +108,7 @@ class ChannelsTest {
         assertEquals(Channels.Protocol.FAST_PAIR, jlab.protocol)
     }
 
-    /** The JLab's other advertised UUIDs open and never answer, so never prefer them. */
+    /** The JLab's other UUIDs open and never answer, so they are never preferred. */
     @Test
     fun `jlab is not routed to its silent uuids`() {
         val d = Channels.detect("JLab JBuds Sport ANC 4", jlabJbuds)
@@ -120,7 +116,7 @@ class ChannelsTest {
         assertNotEquals(Channels.JLAB_UNIDENTIFIED, d.channel)
     }
 
-    /** A device with only those has nothing to connect to, and must not claim otherwise. */
+    /** A device with only those has nothing to connect to. */
     @Test
     fun `silent uuids alone yield no channel`() {
         val d = Channels.detect("JLab thing", std + Channels.BES_OTA)
@@ -130,8 +126,8 @@ class ChannelsTest {
     }
 
     /**
-     * An unrecognised name on the shared channel still gets a working connection:
-     * the channel and protocol are known even when the vendor is not.
+     * An unrecognised name on the shared channel still gets a connection: channel and protocol are
+     * known.
      */
     @Test
     fun `an unnamed fast pair device still gets its channel`() {
@@ -142,9 +138,8 @@ class ChannelsTest {
     }
 
     /**
-     * The renamed QC35 cannot be identified from its record — every UUID it has is
-     * standard or shared. It is reported as unidentified rather than guessed at,
-     * and still offered SPP so a caller can probe it.
+     * The renamed QC35 cannot be identified from its record (every UUID is standard or
+     * shared), so it is unidentified, and still offered SPP to probe.
      */
     @Test
     fun `a renamed qc35 is not guessed at, but keeps a probeable channel`() {
@@ -153,7 +148,7 @@ class ChannelsTest {
         assertEquals(Channels.SPP, d.channel)
     }
 
-    /** A factory-named one is nameable, and Bose is the only known SPP protocol. */
+    /** A factory-named one is identified, and Bose is the only known SPP protocol. */
     @Test
     fun `a factory-named qc35 is routed to the bose protocol`() {
         val d = Channels.detect("Bose QC35 II", qc35)
@@ -162,10 +157,7 @@ class ChannelsTest {
         assertEquals(Channels.Protocol.BOSE, d.protocol)
     }
 
-    /**
-     * `00000000-deca-fade-…` is annotated "Bose proprietary" in task #783 and is on
-     * the Sony too. No member of SHARED may ever name a vendor by itself.
-     */
+    /** No SHARED UUID names a vendor by itself (`00000000-deca-fade-...` is on the Sony too). */
     @Test
     fun `shared uuids never identify a vendor`() {
         for (shared in Channels.SHARED) {
@@ -183,7 +175,7 @@ class ChannelsTest {
         }
     }
 
-    /** The converse: a UUID we DO identify on must be unique in the fixtures. */
+    /** A UUID used to identify a vendor is unique in the fixtures. */
     @Test
     fun `identifying uuids are unique across the measured devices`() {
         val devices = listOf(sonyXm4, boseQc45, jblTourOneM2, jlabJbuds, qc35)
@@ -208,8 +200,7 @@ class ChannelsTest {
     fun `annotation flags the two uuids that mislead`() {
         assertTrue("speaks on SPP" in Channels.annotate(Channels.BOSE_MUSIC))
         assertTrue("not an id" in Channels.annotate(Channels.FAST_PAIR))
-        // The one that misled longest: it answers, so it reads as control until the
-        // annotation says otherwise.
+        // It answers, so it looks like a control channel; the annotation says it is not.
         assertTrue("not control" in Channels.annotate(Channels.FAST_PAIR))
         assertEquals("  ← A2DP sink", Channels.annotate("0000110b-0000-1000-8000-00805f9b34fb"))
     }

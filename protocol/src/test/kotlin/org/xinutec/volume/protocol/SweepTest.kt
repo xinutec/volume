@@ -25,9 +25,8 @@ class SweepTest {
     }
 
     /**
-     * The safety property, asserted rather than commented: every packet a Bose
-     * sweep emits is operator 0x01 (Get) with a zero-length body. If this test
-     * fails, the sweep has become capable of writing to the headphones.
+     * Every packet a Bose sweep emits is operator 0x01 (Get) with a zero-length body. If this
+     * fails, the sweep can write to the headphones.
      */
     @Test
     fun `every bose sweep packet is a zero-length GET`() {
@@ -43,9 +42,8 @@ class SweepTest {
     }
 
     /**
-     * Fast Pair carries no operator, so a zero length is all the shape there is. It
-     * is asserted to keep the packets predictable, NOT as a safety property — see the
-     * ring warning on [Sweep.fastPair].
+     * Fast Pair has no operator, so a zero length is the whole shape: asserted for
+     * predictability, not safety (see [Sweep.fastPair]).
      */
     @Test
     fun `every fast pair sweep packet has a zero length`() {
@@ -64,7 +62,7 @@ class SweepTest {
         }
     }
 
-    /** Messages seen on the wire must be reproducible by the sweep. */
+    /** Messages seen on the wire can be reproduced by the sweep. */
     @Test
     fun `the sweep reproduces messages seen on the wire`() {
         val bose = Sweep.bose(0..0, 1..1)

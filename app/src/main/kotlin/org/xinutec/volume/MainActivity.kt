@@ -11,16 +11,12 @@ import android.widget.TextView
 import org.xinutec.volume.protocol.set
 
 /**
- * The #783 probe, driven from the terminal.
+ * The probe's activity. Ops normally run in [ProbeService], which always receives its
+ * intent; this is the same [Probes] with an [emit] that also shows the transcript on
+ * screen. `probe.sh` uses it with `VOLUME_PROBE_ACTIVITY=1`.
  *
- * ⚠ **Ops normally run in [ProbeService], not here.** An activity can be told to start
- * and never receive the intent (#967); a service cannot. This is the same [Probes] with
- * a different [emit] — one that also appends to a screen, so a run can be watched while
- * the headphones are on your head. `probe.sh` reaches it with `VOLUME_PROBE_ACTIVITY=1`.
- *
- * ⚠ Hearing safety: this sends whatever it is given. Probe with reads. Do not use
- * a volume command as the round-trip proof, and restore any level touched for a
- * test in the same step.
+ * Hearing safety: this sends whatever it is given. Probe with reads, never use a volume
+ * command as the round-trip test, and restore any level touched in the same step.
  */
 class MainActivity : Activity() {
     private lateinit var view: TextView
@@ -47,14 +43,10 @@ class MainActivity : Activity() {
 
     private fun handle(intent: Intent?) {
         val op = intent?.getStringExtra("op") ?: "list"
-        // ⚠ **First, and before anything can fail** — this line is how the caller knows
-        // the op it sent is the op that ran. `am start` can resume this activity without
-        // delivering the new intent, in which case the previous run's extras are what
-        // executes and its transcript is what a reader attributes to the new run. Two
-        // measured instances, and neither was caught by anything but reading the bytes.
-        // `probe.sh` refuses a log that does not carry its own id. #967.
+        // First, before anything can fail: `am start` can resume this activity without the new
+        // intent, running the previous extras. `probe.sh` rejects a log without its own run id.
         intent?.getStringExtra("run")?.let { emit("run $it") }
-        // Off the main thread: connect() blocks for seconds and the read loop longer.
+        // Off the main thread: connect() blocks for seconds.
         Thread {
             runCatching { Probes(this, ::emit).dispatch(op, intent) }
                 .onFailure { emit("FAILED: $it") }

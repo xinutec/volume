@@ -7,12 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The JLab's own protocol, against bytes the earbuds actually sent.
- *
- * Every reply fixture here is a whole RFCOMM payload from four captures,
- * copied off the wire rather than written to match the code — the
- * distinction that `docs/captures.md` exists to enforce. The request fixtures are this
- * repo's own frames, checked byte for byte against what `com.jlab.app` sent.
+ * The JLab's protocol, against bytes the earbuds sent: reply fixtures are whole RFCOMM
+ * payloads from four captures; request fixtures are this repo's frames, checked against
+ * what `com.jlab.app` sent.
  */
 class JLabTest {
     private fun bytes(hex: String) =
@@ -23,22 +20,18 @@ class JLabTest {
             .toByteArray()
 
     // ---- battery ---------------------------------------------------------------
-    // ✅ Three readings from ONE capture, in order. They are the warrant for both the
-    // offsets and the plain-percent scale: two cells cannot drift apart by accident.
+    // Three readings from one capture, in order: two cells drifting apart pin the
+    // offsets and the percent scale.
 
     private val battery90x90 = "00 ff 01 31 01 00 5a 5a 04 00 02 00 00 ea"
     private val battery90x80 = "00 ff 01 31 01 00 5a 50 04 00 02 00 00 e0"
     private val battery80x80 = "00 ff 01 31 01 00 50 50 04 00 02 00 00 d6"
 
-    /** ⚠ The same nine-byte body under `b1 = 03`, which is why `b1` is not a length. */
+    /** The same nine-byte body under `b1 = 03`: `b1` is not a length. */
     private val batteryB1Is3 = "00 ff 01 31 03 00 5a 5a 04 00 02 00 00 ec"
 
     /**
-     * ✅ **Left is byte 6, and this is the reading that settled it** — 70/60, taken
-     * beside the vendor app's own two icons, whose `L` fill measured 34 px against `R`'s
-     * 30. Kept as a fixture because the evidence for the order is a render this test
-     * cannot hold: if [BudBattery.left] ever swaps, the number here stops matching the
-     * screenshot the decision was made from.
+     * 70/60: left is byte 6 (the vendor app's `L` icon was the fuller, 34 px against 30).
      */
     private val battery70x60 = "00 ff 01 31 01 00 46 3c 04 00 02 00 00 b8"
 
@@ -68,9 +61,8 @@ class JLabTest {
     }
 
     /**
-     * **The guard on the whole framing claim.** If anything here ever starts reading
-     * the byte after the command as a length, this fixture decodes differently from its
-     * `b1 = 01` twin — and they carry identical battery levels on the wire.
+     * Reading the byte after the command as a length would decode this fixture differently
+     * from its `b1 = 01` twin, though the levels are identical.
      */
     @Test
     fun `the byte after the command is not a length`() {
@@ -88,13 +80,12 @@ class JLabTest {
     }
 
     // ---- spatial audio ---------------------------------------------------------
-    // ✅ These two are the ABLATION that named `76`: the same cold enumeration taken
-    // with the feature on and off, differing in one byte of one frame.
+    // The same cold enumeration with the feature on and off: one byte of one frame differs.
 
     private val spatialOn = "00 ff 01 76 01 00 01 00 00 6b"
     private val spatialOff = "00 ff 01 76 01 00 00 00 00 6b"
 
-    /** The `74` write's own replies, which echo — unlike `53`'s, three fixtures below. */
+    /** The `74` write's replies, which echo (unlike `53`'s, below). */
     private val spatialAckOn = "00 ff 01 75 01 00 01 00 00 6b"
     private val spatialAckOff = "00 ff 01 75 01 00 00 00 00 6b"
 
@@ -104,7 +95,7 @@ class JLabTest {
         assertEquals(false, JLabSpatial.state(bytes(spatialOff)))
     }
 
-    /** ⚠ `76` answers with its OWN id; a decoder expecting `77` reads nothing. */
+    /** `76` answers with its own id; a decoder expecting `77` reads nothing. */
     @Test
     fun `spatial audio reply keeps the request id`() {
         assertEquals(JLabSpatial.ASK, bytes(spatialOn)[3])
@@ -117,11 +108,8 @@ class JLabTest {
     }
 
     /**
-     * ⚠ **The regression this shipped once.** These are the two payloads exactly as the
-     * earbuds sent them, in order: `44`'s answer arrived 20 ms after its
-     * own window closed, so the NEXT read — `76` — was handed both. A decoder testing
-     * offset 3 sees `45`, returns null, and the card silently loses its Spatial Audio row
-     * while reporting the ANC read as a link failure. The device was answering both.
+     * The two payloads as sent: `44`'s answer arrived 20 ms after its window, so the next
+     * read (`76`) got both. Checking offset 3 would see `45` and drop the Spatial row.
      */
     @Test
     fun `a reply is found behind the previous read's late answer`() {
@@ -129,14 +117,14 @@ class JLabTest {
         assertEquals(true, JLabSpatial.state(misaligned))
     }
 
-    /** And the battery broadcast, which arrives every ten seconds unasked. */
+    /** The battery broadcast, every ten seconds unasked. */
     @Test
     fun `a reply is found behind an unsolicited battery broadcast`() {
         val misaligned = bytes("$battery80x80 ${spatialOff.substring(0)}")
         assertEquals(false, JLabSpatial.state(misaligned))
     }
 
-    /** ⚠ Absent is still absent — scanning must not invent a match. */
+    /** Absent stays absent: scanning must not invent a match. */
     @Test
     fun `a buffer without the wanted reply still reads null`() {
         assertNull(JLabSpatial.state(bytes(battery80x80)))
@@ -164,17 +152,14 @@ class JLabTest {
         )
     }
 
-    /**
-     * ⚠ **GAME is refused, not coerced.** The device's app offers two tiles; returning
-     * a Music frame for Game would report success for a mode it was never put into.
-     */
+    /** GAME is refused, not sent as Music. */
     @Test
     fun `spatial mode refuses a mode this device does not have`() {
         assertNull(JLabSpatialMode.set(SpatialMode.GAME))
         assertNull(JLabSpatialMode.of(0x02))
     }
 
-    /** ⚠ Not [SpatialMode]'s own wire values — the JBL numbers the same idea from 1. */
+    /** Not [SpatialMode]'s wire values: the JBL starts at 1. */
     @Test
     fun `spatial mode does not share the JBL table`() {
         assertEquals(SpatialMode.MUSIC, JLabSpatialMode.of(0x00))
@@ -183,8 +168,7 @@ class JLabTest {
     }
 
     // ---- safe hearing ----------------------------------------------------------
-    // ✅ The two cold enumerations that name it: `Default` and again
-    // at 10:12, then `85 dB Limit` at 11:21. One variable, one byte.
+    // Cold enumerations at `Default` (twice) and at `85 dB Limit`: one byte differs.
 
     private val safeHearingDefault = "00 ff 01 67 01 00 00 00 00 66"
     private val safeHearing85 = "00 ff 01 67 01 00 02 00 00 68"
@@ -198,11 +182,7 @@ class JLabTest {
         assertEquals(JLabSafeHearing.Level.DB_85, JLabSafeHearing.state(bytes(safeHearing85)))
     }
 
-    /**
-     * **The direction, asserted so a refactor cannot quietly invert it.** `02` is the
-     * MOST protective setting and `00` the least, so anything treating these numbers as
-     * loudness has the control backwards — on the one row where backwards is harmful.
-     */
+    /** `02` is the most protective and `00` the least; pinned so it cannot be inverted. */
     @Test
     fun `a higher safe hearing value is a lower ceiling`() {
         assertTrue(
@@ -218,13 +198,7 @@ class JLabTest {
         )
     }
 
-    /**
-     * ✅ **The three writes exactly as the vendor app sent them**.
-     *
-     * This test replaced one asserting that no writer existed. That guard did its job:
-     * shipping read-only first meant adding the writer was a decision the user took
-     * explicitly, rather than something that appeared in a refactor.
-     */
+    /** The three writes as the vendor app sent them. */
     @Test
     fun `safe hearing writes the frames the vendor app sent`() {
         assertEquals(
@@ -260,9 +234,8 @@ class JLabTest {
     }
 
     /**
-     * ✅ **The corroboration that makes the preset index a decode.** `49` says preset 3,
-     * and preset 3 inside `71` is byte-identical to `49`'s curve — while the vendor app
-     * had **Custom**, the fourth of four, ticked.
+     * `49` says preset 3, and preset 3 in `71` matches `49`'s curve, while the app showed
+     * Custom (the fourth) selected.
      */
     @Test
     fun `the live curve is the preset the device names`() {
@@ -274,12 +247,8 @@ class JLabTest {
     }
 
     /**
-     * ⚠ The other three are flat, which is why selecting one RAISES two bands.
-     *
-     * ✅ **Corroborated against the earbuds**, not just this capture: `71`
-     * was read live beside two preset writes and came back `[flat, flat, flat, cut]` both
-     * times — so the fixture still describes the device, and a preset write does not
-     * rewrite the stored curves.
+     * The other three are flat, so selecting one raises two bands. Read live too: `71` was
+     * `[flat, flat, flat, cut]` around two preset writes.
      */
     @Test
     fun `the three stored presets are flat`() {
@@ -293,15 +262,9 @@ class JLabTest {
     }
 
     // ---- the writer ------------------------------------------------------------
-    // **The write once had no test at all**, while shipping and being
-    // driven against the earbuds. These pin the bytes; what the DEVICE does with them
-    // is a separate question and [JLabEq] carries the answer.
+    // These pin the bytes; what the device does with them is in [JLabEq].
 
-    /**
-     * ✅ **The captured frame, reproduced byte for byte.** Taken in the safe direction —
-     * one band dragged DOWN in the vendor app, 16k from `78` to `50` — which is the only
-     * `4a` anybody has watched `com.jlab.app` send.
-     */
+    /** The captured frame: one band dragged down in the vendor app (16k, `78` to `50`). */
     @Test
     fun `the write reproduces the captured band drag`() {
         val levels = listOf(0x78, 0x78, 0x5a, 0x78, 0x78, 0x78, 0x5a, 0x78, 0x78, 0x50)
@@ -314,10 +277,8 @@ class JLabTest {
     }
 
     /**
-     * **What a `eq 1` tap actually puts on the wire**, and the frame behind the
-     * The finding: the card sends slot 0's OWN contents, which [eqPresets] shows
-     * are flat, and the device answered with the CUT curve still in place. So this frame
-     * is established and the device's response to it is not — see [JLabEq].
+     * What an `eq 1` tap sends: slot 0's own stored curve, flat ([eqPresets]). The device
+     * answered with the cut curve still in place; see [JLabEq].
      */
     @Test
     fun `selecting eq 1 sends slot zero's flat curve`() {
@@ -329,10 +290,7 @@ class JLabTest {
         )
     }
 
-    /**
-     * ⚠ A short curve is REFUSED rather than padded — padding would write whatever
-     * followed it into somebody's treble.
-     */
+    /** A short curve is refused, not padded. */
     @Test
     fun `a curve that is not ten bands is refused`() {
         assertNull(JLabEq.set(preset = 0, levels = List(JLabEq.BANDS - 1) { 0x78 }))
@@ -354,10 +312,7 @@ class JLabTest {
         assertEquals(JLabTouch.ENTRIES, m!!.size)
     }
 
-    /**
-     * ✅ Row for row against the vendor app's own Touch Controls screen, which is the
-     * whole warrant for the action table.
-     */
+    /** Row for row against the vendor app's Touch Controls screen. */
     @Test
     fun `touch map matches the screen it was read beside`() {
         val m = JLabTouch.state(bytes(touch))!!
@@ -376,9 +331,8 @@ class JLabTest {
     }
 
     /**
-     * **Both sides carry the same map, which is why neither is called left or right.**
-     * This asserts the sameness rather than an assignment: if a future capture ever
-     * differs between sides, this fails and the naming question becomes answerable.
+     * Both sides carry the same map, so neither is named left or right. If a capture ever
+     * differs between sides, this fails and the sides can be named.
      */
     @Test
     fun `the two sides are indistinguishable in every capture so far`() {
@@ -388,7 +342,7 @@ class JLabTest {
         }
     }
 
-    /** ⚠ An unknown action drops its entry, not the map. */
+    /** An unknown action drops its entry, not the map. */
     @Test
     fun `an unrecognised action costs one entry`() {
         val corrupted = bytes(touch).copyOf().also { it[8] = 0x7f }
@@ -408,9 +362,8 @@ class JLabTest {
     }
 
     /**
-     * ✅ **The request rule, which unlike the reply's is real** — and is needed, because
-     * the app packs three requests into one payload. This is that payload, split by
-     * walking forward until the sum matches.
+     * The request checksum rule: the app packs three requests into one payload, split here
+     * by walking forward until the sum matches.
      */
     @Test
     fun `the request checksum splits a packed payload`() {
@@ -436,10 +389,8 @@ class JLabTest {
     }
 
     /**
-     * ⚠ **The strongest evidence that a reply's last byte is not a checksum at all**:
-     * across `74`'s two writes, `75`'s two acks and `76`'s two states — six frames whose
-     * payload byte takes both values — the trailing byte is `6b` every time. A checksum
-     * over the content cannot be constant while the content changes.
+     * A reply's last byte is not a checksum: across six frames (`74` writes, `75` acks,
+     * `76` states) whose payload byte takes both values, it is always `6b`.
      */
     @Test
     fun `the reply trailer does not vary with the payload`() {
@@ -449,10 +400,8 @@ class JLabTest {
     }
 
     /**
-     * **The reply checksum has NO rule, and this records which way each command
-     * falls** so nobody re-derives it. Seven close at Σ−2; five close at no offset over
-     * any prefix. A commit claimed the −2 held universally — it had been
-     * checked frame-by-frame on a capture where the `31` broadcast repeats sixty times.
+     * The reply's last byte has no rule; this records each command so nobody re-derives
+     * it: seven close at sum-2, five at no offset over any prefix.
      */
     @Test
     fun `the reply checksum closes for some commands and not others`() {

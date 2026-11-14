@@ -1,45 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The headphones are already bonded to this phone, so there is nothing to
-         discover and no BLUETOOTH_SCAN here: opening an RFCOMM socket to a bonded
-         device needs BLUETOOTH_CONNECT alone. Grant it with
-         `adb shell pm grant org.xinutec.volume android.permission.BLUETOOTH_CONNECT`
-         — the probe is driven headlessly and never shows a permission dialog. -->
+    <!-- The headphones are already bonded, so no discovery and no BLUETOOTH_SCAN for
+         RFCOMM: a socket to a bonded device needs BLUETOOTH_CONNECT only. The probe runs
+         headless, so grant it with
+         `adb shell pm grant org.xinutec.volume android.permission.BLUETOOTH_CONNECT`. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- The probe runs as a foreground service so `adb shell am start-foreground-service`
-         can drive it: a BACKGROUND service started from the shell is refused outright,
-         and a run holds an RFCOMM socket for tens of seconds, which is what the
-         connectedDevice type is for. See ProbeService for why it is not an activity. -->
+    <!-- The probe is a foreground service so `adb shell am start-foreground-service` can
+         drive it: a background service started from the shell is refused, and a run holds
+         an RFCOMM socket for tens of seconds (connectedDevice). See ProbeService. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
-    <!-- BLE control channels are reached at an address that ROTATES, so the bonded
-         list cannot supply it and a scan is the only way to learn the current one.
-         neverForLocation keeps this off the location permission: the probe uses
-         scanning to identify a device, never to place anyone. Grant it the same way:
-         `adb shell pm grant org.xinutec.volume android.permission.BLUETOOTH_SCAN` -->
+    <!-- BLE control channels use a rotating address, so a scan is the only way to find
+         the current one. neverForLocation: scanning only identifies devices. Grant with
+         `adb shell pm grant org.xinutec.volume android.permission.BLUETOOTH_SCAN`. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
 
-    <!-- The Mac's audio, over HTTP on the LAN — the stereo pair, the microphone pin
-         and the arcade cabinets. This is the app's ONLY network use: nothing here
-         talks to the internet, and the one host it does talk to is named in
-         `THOTH_DEFAULT_HOST` and overridable on the card.
+    <!-- The Mac's audio over HTTP on the LAN (stereo pair, microphone pin, arcade
+         cabinets): the app's only network use. The host is `THOTH_DEFAULT_HOST`,
+         overridable on the card.
 
-         ⚠ `usesCleartextTraffic` on the application below went from false to TRUE for
-         this, which is a loosening and not a formality. thoth has no TLS and no auth:
-         it is a control panel for the speakers in one room, on the home LAN, where the
-         threat is destruction rather than observation.
-
-         ⚠ A per-domain `networkSecurityConfig` was tried first and is the WRONG answer
-         here, which is worth recording because it looks like the tighter one. It can
-         only name a literal address, and the whole reason the card lets the address be
-         edited is that the Mac's lease moves — so the tighter config would have refused
-         exactly the address somebody had just typed in to recover, and reported it as a
-         cleartext violation rather than as a wrong host. -->
+         `usesCleartextTraffic` is true for this: thoth has no TLS or auth and controls
+         one room's speakers on the home LAN. A per-domain `networkSecurityConfig` does
+         not work here: it names a literal address, and the card exists to change the
+         address when the Mac's lease moves. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
@@ -50,7 +38,7 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
 
-        <!-- The app. Launcher, because this is what #785 is. -->
+        <!-- The app. -->
         <activity
             android:name=".VolumeActivity"
             android:exported="true"
@@ -61,37 +49,32 @@
             </intent-filter>
         </activity>
 
-        <!-- The #783 probe. Exported so `adb shell am start` can drive it with
-             string extras (see probe.sh), and NOT a launcher entry: it is an
-             instrument, and it stays because it is the only thing that can
-             investigate a device the app above cannot drive. -->
+        <!-- The probe activity, exported so `adb shell am start` can drive it with string
+             extras (probe.sh). Not in the launcher: it is a tool for devices the app
+             cannot drive yet. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:label="Volume probe"
             android:launchMode="singleTask" />
 
-        <!-- The #783 probe's real entry point. ⚠ **Not the activity above**, which
-             `am start` can decline to deliver to while reporting success — see
-             ProbeService and #967. Exported for the same reason MainActivity is: the
-             shell is what drives it. -->
+        <!-- The probe's main entry point: `am start` can skip delivering an intent to the
+             activity above while reporting success (see ProbeService). Exported so the
+             shell can drive it. -->
         <service
             android:name=".ProbeService"
             android:exported="true"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- ANC from the Quick Settings shade. This is the thing a native app can do
-             that a web page cannot, and it is why #785 went native.
+        <!-- ANC from the Quick Settings shade.
 
-             ⚠ `BIND_QUICK_SETTINGS_TILE` is granted to the SYSTEM, not requested by
-             us: it is what stops any app binding a tile service. Without it the tile
-             never appears in the editor, with no error anywhere.
+             `BIND_QUICK_SETTINGS_TILE` is held by the system and stops other apps
+             binding the tile; without it the tile never appears in the editor, with no
+             error.
 
-             ⚠ `activeTile` is deliberately NOT set. It makes the system ask the
-             service to refresh even while the shade is shut, and answering that
-             honestly would mean opening a control channel to a headphone nobody is
-             looking at — the exact thing `onStop`'s release exists to stop. The tile
-             reads its cheap state when the shade opens instead. -->
+             `activeTile` is not set: it would make the system ask for refreshes while the
+             shade is shut, which would mean opening a control channel to an unattended
+             headphone. The tile reads its cheap state when the shade opens. -->
         <service
             android:name=".AncTileService"
             android:exported="true"
@@ -103,10 +86,9 @@
             </intent-filter>
         </service>
 
-        <!-- The same one tap on the home screen. ⚠ Exported, because the launcher
-             and the AppWidgetManager are what send to it; the custom tap action is
-             delivered through an IMMUTABLE PendingIntent, so nothing else can
-             retarget it. -->
+        <!-- The same one tap on the home screen. Exported because the launcher and
+             AppWidgetManager send to it; the tap action uses an immutable PendingIntent,
+             so nothing else can retarget it. -->
         <receiver
             android:name=".AncWidget"
             android:exported="true"

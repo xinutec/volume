@@ -19,10 +19,8 @@ class LeasesTest {
     }
 
     /**
-     * **The edge this class exists for.** A read can take twenty-five seconds when
-     * the device has to be found by an LE scan first. Sweeping on wall-clock alone
-     * would close the channel underneath it, and the resulting failure would read as
-     * the headphones misbehaving rather than as us hanging up on them.
+     * Work in flight never expires: a read can take 25 seconds after an LE scan, and closing
+     * the channel under it would look like the headphones misbehaving.
      */
     @Test
     fun `work in flight never expires, however long it runs`() {
@@ -34,7 +32,7 @@ class LeasesTest {
         assertEquals(setOf(a), leases.expired(now = 1_001_000))
     }
 
-    /** Using it again puts the clock back — a burst of taps is one interaction. */
+    /** Using it again resets the clock. */
     @Test
     fun `beginning again resets an idle lease`() {
         val leases = Leases(idleMs = 5_000)
@@ -80,7 +78,7 @@ class LeasesTest {
         assertTrue(leases.idle())
     }
 
-    /** Exactly at the boundary it has expired — the comparison is inclusive. */
+    /** At the boundary it has expired: the comparison is inclusive. */
     @Test
     fun `the boundary belongs to expiry`() {
         val leases = Leases(idleMs = 5_000)

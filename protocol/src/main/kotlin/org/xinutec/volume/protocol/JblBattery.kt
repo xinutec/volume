@@ -1,86 +1,53 @@
 package org.xinutec.volume.protocol
 
 /**
- * How much charge the headphones report, and whether they are on the cable.
- *
- * ⚠ **One number, though the frame carries two.** The M2 sends the same value twice —
- * `BatteryInfoCmd` calls them master and slave, because the SDK is shared with true
- * wireless earbuds where the two cups have separate cells. On an over-ear they have
- * been identical in every frame this repo has seen, so [percent] is the master and
- * nothing here claims which cup that is.
+ * The charge the headphones report, and whether they are charging. One number, though
+ * the JBL frame has two (`BatteryInfoCmd`'s master and slave, from the TWS SDK); on the
+ * over-ear they have always been equal. [percent] is the master.
  */
 data class Battery(
     val percent: Int,
     /**
-     * Whether it is charging, or **null when the device does not say**.
-     *
-     * ⚠ **Nullable, and the null is the point.** The Bose QC35 reports
-     * one battery byte and its `02 05` CHARGER_DETECT is *not supported*, so nothing on
-     * that device establishes a charging state. Defaulting to `false` would have put
-     * "not charging" on a card as though it were a reading, which is the same class of
-     * invention as the mode table that was wrong at all three values.
+     * Whether it is charging, or null when the device does not say (the QC35 has no
+     * `02 05` CHARGER_DETECT).
      */
     val charging: Boolean?,
 )
 
 /**
- * JBL battery — `aa 25`, volunteered every ten seconds without being asked.
+ * JBL battery: `aa 25`, volunteered every ten seconds.
  *
  * ```
- * ← aa 25 0d 01 00 00 <slave> <master> <box> ff ff ff ff ff ff ff
+ * <- aa 25 0d 01 00 00 <slave> <master> <box> ff ff ff ff ff ff ff
  * ```
  *
- * Each level byte is **a charging bit and a 7-bit percentage**: `& 0x80` is on the
- * cable, `& 0x7f` is the level, and `BatteryInfoCmd` treats anything over 100 as
- * *unknown* rather than as a number. That is what the trailing `ff`s are — absent
- * cells, not padding, and the box slot reads `ff` on this over-ear because there is
- * no case.
+ * Each level byte is a charging bit (`& 0x80`) and a 7-bit percentage (`& 0x7f`); over
+ * 100 means no cell (`BatteryInfoCmd`), hence the `ff`s and the box slot on an over-ear.
  *
- * ⚠ **The offsets are the SDK's, and no capture here can separate master from slave**
- * — the two bytes have been equal in every frame, exactly as `SafeSound`'s two payload
- * bytes were both `01` and left its status offset undecidable from the capture alone.
- * The difference is that SafeSound could be driven until one moved; a battery cannot.
- * So this reads index 7 because `parseBatteryInfo` does, and that is the whole warrant.
- *
- * One calibration point exists and it does not settle the above: `5a` = 90 matched
- * the vendor app's "90%" — but *both* bytes read `5a`, so it confirms the
- * scale and says nothing about which slot is which.
+ * Index 7 is read because `parseBatteryInfo` does: both bytes have always been equal,
+ * so no capture tells master from slave. `5a` matched the app's 90%.
  */
 object JblBattery {
     const val CMD: Byte = 0x25
 
-    /**
-     * It is volunteered every ten seconds, but it can also be ASKED — measured:
-     * `aa 25 01 01` answers immediately with the same frame. Worth having:
-     * waiting for a notification means a card that is blank for up to ten seconds.
-     */
+    /** Asks for the frame: `aa 25 01 01` answers at once, rather than waiting up to ten seconds. */
     fun get(): OutFrame = Bes.encode(CMD, 0x01)
 
     /**
-     * `aa 25 00` — the frame the vendor app itself sends, and the ONLY one a LIVE PRO 2
-     * answers.
-     *
-     * **Two frames rather than one corrected frame, deliberately.** `CmdGen`'s
-     * `generateGetBatteryInfoCmd` takes no argument, so this is the app's own shape and
-     * [get]'s sub-command byte is this repo's. But **the Tour One M2 answers [get]** —
-     * that is measured, and every M2 battery reading in this repo came through it. So
-     * replacing it would move the bug to the other pair rather than fix it, on a model
-     * that is not connected to test against. The day someone can put an M2 in front of
-     * this, try [get] and this one on it: if it answers both, these collapse into one.
-     *
-     * [state] and [charge] decode BOTH replies unchanged — the difference is only in
-     * the asking. Measured: `aa 25 0d 01 …` came back with `5a` in both cup
-     * slots, 90%, agreeing with what `jbl.stc.com` drew for the same moment.
+     * `aa 25 00`, the frame the vendor app sends (`generateGetBatteryInfoCmd` takes no
+     * argument), and the only one a LIVE PRO 2 answers. [get] stays because the Tour One M2
+     * is known to answer it; if an M2 also answers this, the two can merge. Both replies
+     * decode the same.
      */
     fun getSdk(): OutFrame = Bes.encode(CMD)
 
-    /** `parseBatteryInfo` reads the levels only when the sub-command is `01`. */
+    /** `parseBatteryInfo` reads levels only when the sub-command is `01`. */
     private const val LEVELS: Byte = 0x01
 
     private const val SLAVE = 6
     private const val MASTER = 7
 
-    /** Over 100 means "no cell there", per `BatteryInfoCmd`. */
+    /** Over 100 means no cell there (`BatteryInfoCmd`). */
     private const val ABSENT = 100
 
     private fun level(b: Byte): Battery? {
@@ -91,12 +58,8 @@ object JblBattery {
     }
 
     /**
-     * The charge in a notification, or null if this is not one.
-     *
-     * ⚠ This frame arrives **unsolicited and CONCATENATED with others** — it turned up
-     * glued to an `aa b1` reply, and it was once mistaken for the answer to a question
-     * about status field `3b`. So the command byte is checked, and a caller must not
-     * assume a reply to its own write is about its own write.
+     * The charge in a notification, or null. Checks the command byte: the frame arrives
+     * unsolicited, sometimes glued to other replies.
      */
     fun state(frame: ByteArray): Battery? {
         if (frame.size <= MASTER) return null
@@ -105,12 +68,8 @@ object JblBattery {
     }
 
     /**
-     * The charge together with whether the frame's two cup slots agreed.
-     *
-     * ⚠ **Both facts out of ONE frame, and that is the point.** The level moves, so
-     * asking twice would report an agreement about a different frame than the
-     * percentage it is attached to — and the agreement is the entire warrant for
-     * collapsing two bytes into [Battery.percent].
+     * The charge and whether the two cup slots agreed, from one frame: the agreement is
+     * what lets one byte stand for the pair.
      */
     fun charge(frame: ByteArray): JblCharge? {
         val differ = cupsDiffer(frame) ?: return null
@@ -118,7 +77,7 @@ object JblBattery {
         return JblCharge(battery, differ)
     }
 
-    /** Whether the two cup slots disagree — see the warning on this object. */
+    /** Whether the two cup slots disagree. */
     fun cupsDiffer(frame: ByteArray): Boolean? {
         if (frame.size <= MASTER) return null
         if (frame[0] != Bes.HEADER || frame[1] != CMD || frame[3] != LEVELS) return null
@@ -127,13 +86,8 @@ object JblBattery {
 }
 
 /**
- * A battery reading and the assumption it rests on.
- *
- * ⚠ **[cupsDiffer] true means [battery] is ONE of the two cups and nothing here can
- * say which.** [JblBattery]'s note explains why: the offsets are the SDK's, both bytes
- * have been equal in every frame this repo has seen, and the single calibration point
- * cannot separate them either. So a card must say so rather than print the number as
- * though it described the pair.
+ * A battery reading and whether the cups agreed. When [cupsDiffer] is true, [battery]
+ * is one cup, unknown which ([JblBattery]), and the card must say so.
  */
 data class JblCharge(
     val battery: Battery,

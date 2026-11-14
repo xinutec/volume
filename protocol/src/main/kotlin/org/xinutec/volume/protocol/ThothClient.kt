@@ -10,35 +10,28 @@ data class ThothReply(
 )
 
 /**
- * The socket, which is `:app`'s to supply.
- *
- * Same seam as the Bluetooth transports: the interface is here so that every request
- * this app can make, and every reply it can be given, is exercised on a JVM with no
- * network at all. A fake that returns captured bodies is the whole test rig.
+ * The socket, supplied by `:app`. Here so every request and reply can be tested on a
+ * JVM with a fake returning captured bodies.
  */
 interface ThothTransport {
     /**
      * @param body the request entity for a POST, or null for a GET.
-     * @throws java.io.IOException when the host could not be reached at all — which
-     *   is a different thing from being reached and told no. See [ThothRefused].
+     * @throws java.io.IOException when the host could not be reached at all (being told
+     *   no is [ThothRefused]).
      */
     fun send(method: String, path: String, body: String?): ThothReply
 }
 
 /**
- * The Mac answered, and the answer was no.
- *
- * ⚠ [reason] is the server's own words and is meant to be SHOWN — swallowing it turns
- * an explained refusal into a control that silently did nothing. The volume ceiling
- * was the refusal this was written for and it was removed; what reaches
- * here now is a malformed body or an unknown cabinet.
+ * The Mac answered no. [reason] is the server's own words, to be shown (now: a
+ * malformed body or an unknown cabinet).
  */
 class ThothRefused(
     val status: Int,
     val reason: String,
 ) : RuntimeException(reason)
 
-/** A change to the pair. Every field optional; the nulls are "leave it alone". */
+/** A change to the pair. Every field optional; null means leave it. */
 data class PairPatch(
     val left: String? = null,
     val right: String? = null,
@@ -50,12 +43,8 @@ data class PairPatch(
         get() = left == null && right == null && stereo == null && balance == null && volume == null
 
     /**
-     * Fold a later change into this one, later wins per field.
-     *
-     * A drag produces a change per frame and they must not become a request per
-     * frame. Merging keeps the LAST value of each field, so the level the thumb
-     * lands on is the one that goes, and a balance nudge mid-drag is not lost to a
-     * volume move that happened to arrive after it.
+     * Folds a later change into this one, later wins per field: a drag produces a change
+     * per frame, and only the last value of each field should be sent.
      */
     fun and(next: PairPatch) =
         PairPatch(
@@ -68,16 +57,11 @@ data class PairPatch(
 }
 
 /**
- * Every byte that goes to the Mac and comes back.
+ * Every byte to and from the Mac. A reply that does not parse throws: no field is
+ * defaulted, since a slider seeded with an invented value would move the speakers on
+ * first touch. The controller turns the throw into [ThothReach.AWAY].
  *
- * ⚠ **A reply that does not parse throws.** No field here is defaulted into
- * existence: a missing `volume` would become a level to draw, and a slider seeded
- * from a value the server never sent is a slider that moves the speakers to it on
- * first touch. The controller turns the throw into [ThothReach.AWAY], which is the
- * true statement.
- *
- * `ceiling` is read past: the server published it until 2026-09-12 and this app
- * bounded its slider by it, and both halves are gone.
+ * `ceiling` is ignored: the server no longer sends it.
  */
 object ThothWire {
     fun pair(json: String): ThothPair {
@@ -119,9 +103,8 @@ object ThothWire {
     fun cabinet(json: String): ThothCabinet = cabinet(JSONObject(json))
 
     /**
-     * `raw` and `steps` are read through [JSONObject.has] rather than `optInt`, whose absent
-     * value is 0 — which is also a real reading. A cabinet sitting at silence and a
-     * cabinet that reported no level are not the same cabinet.
+     * `raw` and `steps` are read via [JSONObject.has]: `optInt`'s absent value 0 is also a
+     * real reading.
      */
     private fun cabinet(o: JSONObject) =
         ThothCabinet(
@@ -132,7 +115,7 @@ object ThothWire {
             steps = if (o.has("ceiling")) o.getInt("ceiling") else null,
         )
 
-    /** The body of a pair change. Absent fields are absent, not null-valued. */
+    /** The body of a pair change; absent fields are left out, not null. */
     fun body(patch: PairPatch): String {
         val o = JSONObject()
         patch.left?.let { o.put("left", it) }
@@ -143,13 +126,13 @@ object ThothWire {
         return o.toString()
     }
 
-    /** The body of an input pick, or of a pin. `""` clears a pin. */
+    /** The body of an input pick or pin; `""` clears a pin. */
     fun uid(uid: String): String = JSONObject().put("uid", uid).toString()
 
     fun picade(host: String, volume: Double): String =
         JSONObject().put("host", host).put("volume", volume).toString()
 
-    /** thoth says "none" with `""`, or by leaving the key out. */
+    /** thoth says "none" with `""` or by omitting the key. */
     private fun JSONObject.uidOrNull(key: String): String? = optString(key, "").ifEmpty { null }
 
     private fun <T> each(a: JSONArray, one: (JSONObject) -> T): List<T> =
@@ -157,11 +140,8 @@ object ThothWire {
 }
 
 /**
- * The Mac's audio, as calls.
- *
- * Thin on purpose: it turns a path and a body into a parsed reply and a non-2xx into
- * [ThothRefused]. Everything that decides — what a reading means, how far a control
- * may travel — is in `Thoth.kt`, and everything that blocks is the caller's.
+ * The Mac's audio, as calls: a path and body in, a parsed reply out, a non-2xx as
+ * [ThothRefused]. Decisions are in `Thoth.kt`; blocking is the caller's.
  */
 class ThothClient(
     private val io: ThothTransport,
@@ -179,10 +159,10 @@ class ThothClient(
 
     fun recalibrate(): ThothPair = ThothWire.pair(post("/api/pair/recalibrate", "{}"))
 
-    /** Switch the default input now, leaving any standing pin alone. */
+    /** Switches the default input now, keeping any pin. */
     fun setInput(uid: String): ThothInput = ThothWire.input(post("/api/input", ThothWire.uid(uid)))
 
-    /** Move the pin, or clear it with null — `""` on the wire. */
+    /** Moves the pin, or clears it with null (`""` on the wire). */
     fun setInputPin(uid: String?): ThothInput =
         ThothWire.input(post("/api/input/pin", ThothWire.uid(uid ?: "")))
 
@@ -202,12 +182,8 @@ class ThothClient(
 }
 
 /**
- * A typed host into an origin to prefix a path with.
- *
- * ⚠ Written for a text field, so it takes what somebody would actually type. A
- * pasted `http://host:8089/` and a bare `host` have to reach the same place, and the
- * port is defaulted because leaving it off is the likeliest way to type this wrong —
- * the service has never been on 80.
+ * A typed host as an origin. Accepts what people type: `http://host:8089/` and `host`
+ * reach the same place; the port defaults to [THOTH_PORT].
  */
 fun thothOrigin(host: String): String {
     var h =

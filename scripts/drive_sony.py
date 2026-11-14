@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Walk Sony's Sound Connect through its own screens, for a parity survey.
+"""Walk Sony's Sound Connect (formerly Headphones Connect) through its screens, for a parity
+survey. The general machinery and its checks are in `vendor_drive`; this file has the
+package, the navigation and the categories.
 
-Everything general lives in `vendor_drive`, including the four faults this way of
-driving exists to prevent — read that docstring before changing anything here. What is
-Sony in this file is the package name, the navigation, and the category list.
-
-⚠ **READ-ONLY BY CONSTRUCTION.** Every group below taps category headers and the
-`All device settings` entry, never a control. That is not caution for its own sake: this
-device's rows include an `NC Optimizer` that plays test tones into worn headphones, so a
-survey that could stray onto a control is a survey that can start one.
+Read-only: groups tap category headers and `All device settings`, never a control. The
+app has an `NC Optimizer` that plays test tones into worn headphones.
 
 Usage:
     scripts/drive_sony.py --list
@@ -24,23 +20,15 @@ from vendor_drive import Driver, run, say
 
 VENDOR = "com.sony.songpal.mdr"
 
-# ⚠ **A PROMO DIALOG can be the first thing on screen** — "New ULT TOWER lineup" was, on
-# 2026-09-03 — and `--tap CLOSE` CANNOT dismiss it. `Driver.show` wants its label clear of
-# both screen edges, the button sits against the bottom, and a modal does not scroll: so it
-# nudges its full budget and gives up, which reads as a broken app rather than a dialog.
-# Tap the button's own bounds from a `dump()`; a modal overlays the list, so that one tap
-# cannot reach a control.
+# A promo dialog can be the first thing on screen. `--tap CLOSE` cannot dismiss it:
+# `Driver.show` wants the label clear of the edges, the button is at the bottom, and a
+# modal does not scroll. Tap the button's bounds from a `dump()` instead.
 #
-# ⚠⚠ **Rows here are ACCORDIONS, and `--where` says `tile` for two different things.** A
-# category expands IN PLACE rather than navigating, and `tile_for` reports `tile` both for a
-# real segmented tile — where a tap CHANGES A SETTING — and for a plain clickable row, where
-# it merely navigates. The two are told apart in the dump, not by that word: a navigation row
-# carries an `arrow_image_view` in its own y-band. **Check for the arrow before trusting
-# `tile`**, or a survey taps a control believing it is opening a screen.
+# Rows here are accordions, and `--where` reports `tile` both for a segmented tile (a
+# tap changes a setting) and for a plain clickable row (a tap navigates). A navigation
+# row has an `arrow_image_view` in its y-band; check for it before tapping.
 
-# ⚠ The app is called **Sound Connect** now, not Headphones Connect. The package is
-# unchanged, so nothing here breaks — but a future session looking for the old name in
-# the launcher will not find it.
+# The app is now called Sound Connect; the package is unchanged.
 ENTRY = "All device settings"
 
 CATEGORIES = [
@@ -52,7 +40,7 @@ CATEGORIES = [
     "System",
 ]
 
-# ⚠ **NEVER OPEN THESE**, and each for its own reason.
+# Never open these; each has its own reason.
 FORBIDDEN = {
     "NC Optimizer": "plays test tones into headphones that have to be worn",
     "Find Your Equalizer": "a guided listening test — same class as the optimizer",
@@ -61,36 +49,22 @@ FORBIDDEN = {
     "Experience it": "starts a Speak-to-Chat demo on headphones that have to be worn",
 }
 
-# ⚠⚠ **NEVER `survey()` THESE SCREENS — the scroll itself is a write.** `nudge` swipes
-# vertically down the middle of the display (x=540), and Sony draws the equaliser as a
-# custom `eq_graph` at [120,770][960,980] whose band handles take a drag. A swipe through
-# it does not scroll the page, it MOVES A BAND — silently, and on the one screen in this
-# app where a wrong pixel is somebody's treble.
-#
-# ⚠ The band handles are NOT `SeekBar` nodes, so nothing in the accessibility tree marks
-# them as draggable and no generic guard can infer this — which is why the driver script
-# has to name the widget. Measured 2026-09-03, before scrolling rather than after: the
-# screen was read with a single `dump()` instead.
-#
-# ✅ **ENFORCED, not merely stated** — `vendor_drive.refuse_scroll` reads this and raises
-# before any swipe. Verified in both directions: it refuses a screen carrying `eq_graph`
-# and does NOT refuse the settings list, which merely has a row *titled* "Equalizer".
-# ⚠ **Keyed on the WIDGET, not on the screen's name.** "Equalizer" also titles an
-# ordinary row in the settings list, where scrolling is perfectly safe — refusing by
-# title would refuse that too. `eq_graph` is on screen only where the hazard is.
+# Never scroll these screens: `nudge` swipes down the middle (x=540), and Sony's
+# equaliser is a custom `eq_graph` at [120,770][960,980] whose band handles take the
+# swipe as a drag. The handles are not `SeekBar` nodes, so the widget is named here, and
+# `vendor_drive.refuse_scroll` enforces it. Keyed on the widget, not the title:
+# "Equalizer" also names a normal, scrollable settings row.
 NO_SCROLL = {
     "eq_graph": "the band graph takes a drag anywhere a vertical swipe would land",
 }
 
 
 def group_categories(d: Driver) -> None:
-    """Open each category, list what is in it, and come back the long way.
+    """Open each category, list its contents, and return the long way.
 
-    ⚠⚠ **BACK from a category lands on the DEVICE CARD, not on the category list**, and
-    finding that out cost a run: the second category was then tapped at coordinates read
-    from the previous screen, which hit a shortcut on the card instead. Measured
-    2026-09-01. So each category is reached by re-entering [ENTRY] from the card rather
-    than by trusting where BACK went — one extra tap, and it cannot land on a control.
+        BACK from a category lands on the device card, not the category list, so each
+        category is reached by re-entering [ENTRY] from the card rather than tapping where
+        the list used to be (which hit a shortcut on the card).
     """
     for row in CATEGORIES:
         if not d.pick(ENTRY):
@@ -111,11 +85,11 @@ def main() -> int:
         package=VENDOR,
         banner="=== Sony survey begins — READ ONLY, no control is tapped ===",
         description=__doc__ or "",
-        # The device card draws the battery as `50%`.
+                # The device card shows the battery as `50%`.
         ready=r"\d+%",
         forbidden=FORBIDDEN,
         no_scroll=NO_SCROLL,
-        # The card scrolls, and can be left scrolled by earlier work.
+                # The card scrolls and may have been left scrolled.
         landing_scrolls=True,
         default="categories",
     )

@@ -4,13 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The two number formatters on the settings screen.
- *
- * **Written because [hz] shipped rendering `2.5kk`**, and was caught by looking at
- * the screen rather than by anything here. The bug only touched the bands that are
- * not exact multiples of 1000, so a test naming just `1k` and `16k` would have passed
- * — which is the reason the case below is the XM4's five real band centres, taken
- * from `docs/sony-settings.md`, and not a tidy sample.
+ * The two number formatters on the settings screen. [hz] once rendered `2.5kk` for the
+ * bands that are not whole thousands, so the cases are the XM4's five real band centres
+ * (`docs/sony-settings.md`).
  */
 class VolumeFormatTest {
     @Test
@@ -21,7 +17,7 @@ class VolumeFormatTest {
         )
     }
 
-    /** The failing shape had a doubled unit, so assert the suffix appears once. */
+    /** The unit suffix appears once. */
     @Test
     fun `a band never gets two k`() {
         listOf(1000, 2500, 6300, 16000).forEach {
@@ -29,14 +25,14 @@ class VolumeFormatTest {
         }
     }
 
-    /** Below a kilohertz there is no unit at all — the row's label supplies it. */
+    /** Below a kilohertz there is no unit; the row's label supplies it. */
     @Test
     fun `sub-kilohertz bands are plain`() {
         assertEquals("400", hz(400))
         assertEquals("999", hz(999))
     }
 
-    /** dB is signed, and a boost has to read as one. Zero is bare, not "+0". */
+    /** dB is signed, so a boost shows `+`. Zero is bare, not "+0". */
     @Test
     fun `tone levels carry their sign`() {
         assertEquals("+8", signed(8))
@@ -45,10 +41,7 @@ class VolumeFormatTest {
     }
 
     /**
-     * The JBL's gains are floats, and its own JAZZ curve lands on a half.
-     *
-     * ⚠ A whole number must not render `+4.0` beside a band labelled `4k`; the two
-     * decimal points then look like the same kind of number and are not.
+     * JBL gains are floats (its JAZZ curve has a half); a whole number shows as `+4`, not `+4.0`.
      */
     @Test
     fun `a gain shows a decimal only when it has one`() {

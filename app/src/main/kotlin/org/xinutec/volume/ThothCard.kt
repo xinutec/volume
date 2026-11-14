@@ -38,7 +38,7 @@ import org.xinutec.volume.protocol.reachable
 import org.xinutec.volume.protocol.volumePercent
 import kotlin.math.roundToInt
 
-/** What the Mac card can ask for. Implemented by [VolumeActivity] over the controller. */
+/** What the Mac card can ask for; [VolumeActivity] implements it over the controller. */
 interface ThothActions {
     fun setLeft(uid: String)
 
@@ -62,19 +62,13 @@ interface ThothActions {
 }
 
 /**
- * What the Mac card is SHOWING, which is not the same as what the Mac last said.
+ * What the Mac card shows, which can differ from what the Mac last said. The server's
+ * readings come from the hardware a round trip later, so a slider bound to them would
+ * spring back during a drag. The shown value is held here and replaced only when a poll
+ * brings a different value, which happens after the drag settles (the controller does
+ * not poll while an edit is pending, in flight, or under 2.5 s old).
  *
- * ⚠ **A control has to answer the thumb, and the server cannot.** Every reading thoth
- * returns is derived from the hardware at the moment it is asked, so the confirmation
- * of a drag is a round-trip away — bind a slider straight to it and the thumb springs
- * back to the last poll on every frame. So the displayed value is held here, and the
- * server's is adopted only when a poll brings a DIFFERENT one, which by construction
- * happens only after the drag has settled (the controller does not poll while an edit
- * is pending, in flight, or 2.5 s old).
- *
- * This is also what the hardware volume keys move: they and the slider are the same
- * control, and two copies of "where the volume is" would disagree the first time
- * somebody used both.
+ * The hardware volume keys move this same value, so keys and slider never disagree.
  */
 class ThothUi(
     host: String,
@@ -88,11 +82,8 @@ class ThothUi(
     private val levels = mutableStateMapOf<String, Int>()
 
     /**
-     * Take a snapshot from the controller.
-     *
-     * ⚠ The local values are dropped only when the server's have actually MOVED. A
-     * poll that returns an equal state — the common case, three times every ten
-     * seconds — leaves a half-finished adjustment alone.
+     * Takes a snapshot from the controller. Local values are replaced only when the
+     * server's have changed, so an equal poll leaves an adjustment alone.
      */
     fun adopt(next: ThothScreen) {
         if (next.pair != screen.pair) {
@@ -132,57 +123,39 @@ class ThothUi(
     }
 
     /**
-     * There is a pair answering, so the hardware volume keys belong to it.
-     *
-     * ⚠ Read by the key-up handler as well as by [step], and both have to agree: a
-     * press consumed whose release is not leaves the system showing its own volume
-     * panel over the app.
+     * A pair is answering, so the volume keys drive it. Used by [step] and the key-up
+     * handler alike: consuming a press but not its release shows the system volume panel.
      */
     val drivesVolumeKeys: Boolean
         get() = screen.reach == ThothReach.LIVE && screen.pair != null
 
     /**
-     * A hardware volume key, ±2%.
-     *
-     * ⚠ Returns false when there is nothing to drive, and the key must then be left
-     * to the system — swallowing it would take the phone's own volume keys away for
-     * as long as this app is in front, which is what happens off the home network.
-     *
-     * Key auto-repeat plus the controller's 80 ms coalescing give hold-to-ramp for
-     * free: the presses become one request per 80 ms, not one request per press.
+     * A volume key: +/-2%. False when there is nothing to drive, so the key goes to the
+     * system (off the home network). Key repeat plus the controller's 80 ms coalescing give
+     * hold-to-ramp with one request per 80 ms.
      */
     fun step(direction: Int, actions: ThothActions): Boolean {
         if (!drivesVolumeKeys) return false
         val next = (shownVolume + 2 * direction).coerceIn(0, 100)
         if (next != shownVolume) onVolume(next, actions)
-        // Consumed either way: at the bound the press must not fall through and move
-        // the phone's media volume instead, which looks like the bound not working.
+        // Consumed at the bound too, or the press would move the phone's media volume.
         return true
     }
 }
 
 /**
- * This card's entry in the screen's open-section list. A literal rather than an
- * address, because this card has no device behind it — it shares the list so that the
- * Mac card and the headphone cards remember their open state the same way and through
- * the same `rememberSaveable`.
+ * This card's entry in the screen's open-section list. A literal, since there is no
+ * device address; sharing the list makes it behave like the headphone cards.
  */
 private const val THOTH_SECTION = "thoth"
 
 /**
  * The Mac's audio: the stereo pair, the microphone pin, and the arcade cabinets.
  *
- * **First in the list, above the headphones.** It is the control that is wanted
- * while sitting in the room the speakers are in, and it is one card; the headphones
- * below it are the ones that travel. When the Mac is not reachable this collapses to
- * a single line, so off the home network it costs a row rather than a screenful.
- *
- * **Collapsed by default**, to the title and [VolumeLevel] — being first in the list
- * meant its full height was the price of reaching anything below it. Speakers, balance,
- * the mic pin and the cabinets are behind the same `Settings` button the headphone cards
- * use, sharing their `openSections`, so the gesture is one gesture on this screen.
- *
- * Everything it decides is decided in `:protocol` — see [ThothScreen].
+ * First in the list: it is used while in the room with the speakers. Off the home
+ * network it collapses to one line. Collapsed by default to the title and
+ * [VolumeLevel]; the rest is behind the same `Settings` button the headphone cards use.
+ * Decisions are in `:protocol` ([ThothScreen]).
  */
 @Composable
 fun ThothCard(ui: ThothUi, actions: ThothActions, openSections: MutableList<String>) {
@@ -211,9 +184,7 @@ fun ThothCard(ui: ThothUi, actions: ThothActions, openSections: MutableList<Stri
                 return@Column
             }
             VolumeLevel(ui, actions)
-            // Same mechanism and the same words as a headphone card's section, because
-            // it is the same gesture — the card was the one thing on this screen that
-            // could not be put away, and it is the tallest.
+            // The same button and words as a headphone card's section.
             TextButton(
                 onClick = {
                     if (expanded) {
@@ -243,11 +214,8 @@ fun ThothCard(ui: ThothUi, actions: ThothActions, openSections: MutableList<Stri
 }
 
 /**
- * The card with nothing in it, plus the one thing worth offering there.
- *
- * The address field appears HERE and nowhere else. A LAN address is not a setting
- * anybody wants to look at; it is the answer to exactly one question, and this is the
- * only screen on which that question has been asked.
+ * The card with nothing in it, plus the host field: shown only here, where the address
+ * is the question.
  */
 @Composable
 private fun Trouble(screen: ThothScreen, trouble: String, actions: ThothActions) {
@@ -266,11 +234,7 @@ private fun Trouble(screen: ThothScreen, trouble: String, actions: ThothActions)
     }
 }
 
-/**
- * The Mac's own volume — the one control this card exists for, which is why it is the
- * only one that survives collapsing. Everything else here is a choice made once and
- * left alone; this is the one touched while sitting in the room.
- */
+/** The Mac's volume: the control this card exists for, so it stays when collapsed. */
 @Composable
 private fun VolumeLevel(ui: ThothUi, actions: ThothActions) {
     ui.screen.pair ?: return
@@ -303,8 +267,8 @@ private fun PairControls(ui: ThothUi, actions: ThothActions) {
         style = MaterialTheme.typography.labelLarge,
         modifier = Modifier.padding(top = 4.dp),
     )
-    // Two controls because one cannot do both jobs: the useful range is a few percent
-    // either side of centre, and a single ±100 slider cannot be nudged that finely.
+    // Two controls: the useful range is a few percent around centre, too fine for one
+    // ±100 slider.
     Level("Coarse", ui.shownCoarse, max = 100, min = -100) {
         ui.onBalance(it, ui.shownFine, actions)
     }
@@ -337,9 +301,8 @@ private fun MicControls(ui: ThothUi, actions: ThothActions) {
     Picked("Mic", name) { picking = true }
     Toggle(
         title = "Pinned",
-        // Says what the pin DOES, because the failure it prevents is invisible:
-        // macOS re-points the default input at whatever connects, and a Bluetooth
-        // speaker's hands-free mic taking it sounds like a broken microphone.
+        // Says what the pin does: macOS points the default input at whatever connects (a
+        // Bluetooth speaker's hands-free mic), which sounds like a broken microphone.
         value =
             if (input.pinned == null) {
                 "macOS picks the default input"
@@ -383,9 +346,7 @@ private fun Cabinets(ui: ThothUi, actions: ThothActions) {
                 emphasis = cabinet.note != null,
             ) { ui.onCabinet(cabinet, it, actions) }
         } else {
-            // ⚠ Listed, not omitted. The row is the fleet; a cabinet that is off is a
-            // fact about that cabinet, and dropping it would read as one we do not know
-            // about at all.
+            // Listed, not omitted: an offline cabinet is a fact about it.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(cabinet.host, style = MaterialTheme.typography.bodyMedium)
                 Text(
@@ -425,8 +386,7 @@ private fun Toggle(title: String, value: String, checked: Boolean, onChange: (Bo
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // ⚠ `weight(1f)`, for the reason SettingRow gives: without it the label takes
-        // its intrinsic width and pushes the switch off a narrow screen.
+        // `weight(1f)`, or the label takes its full width and pushes the switch off screen.
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.labelLarge)
             Text(
@@ -440,11 +400,8 @@ private fun Toggle(title: String, value: String, checked: Boolean, onChange: (Bo
 }
 
 /**
- * One slider, with the number beside it and the reason it stops where it stops.
- *
- * ⚠ [note] is for a fact about the thing, not about the slider — a cabinet that is
- * off, or silent since boot. The volume control has none: it spans its whole scale,
- * and a control that stops nowhere has nothing to explain.
+ * One slider with its number. [note] is a fact about the thing (a cabinet that is off,
+ * or silent since boot), not about the slider.
  */
 @Composable
 private fun Level(
@@ -452,10 +409,7 @@ private fun Level(
     percent: Int,
     max: Int,
     min: Int = 0,
-    /**
-     * ⚠ Empty for balance, which is NOT a percentage — it is a position between two
-     * speakers, and "0%" would read as silence rather than as centre.
-     */
+    /** Empty for balance: a position between speakers, where "0%" would read as silence. */
     unit: String = "",
     note: String? = null,
     emphasis: Boolean = false,
@@ -470,11 +424,8 @@ private fun Level(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            // ⚠ A Slider whose range is empty is not a slider. `max` is a BOUND,
-            // and the bound collapses to 0 for real states — a pair sitting at
-            // silence on a server that publishes no ceiling can only come down,
-            // and down from 0 is nowhere. Drawing the number without a track says
-            // that; a `0f..0f` range would be a division by the range's width.
+            // An empty range is not a slider: when the bound collapses to `min`, show the
+            // number without a track (a `0f..0f` range would divide by zero).
             if (max > min) {
                 Slider(
                     value = percent.toFloat(),
@@ -506,7 +457,7 @@ private fun Level(
     }
 }
 
-/** The app's picker shape: a list of choices, the current one marked. */
+/** The app's picker: a list of choices with the current one marked. */
 @Composable
 private fun ThothPicker(
     title: String,

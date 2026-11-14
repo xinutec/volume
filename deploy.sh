@@ -3,17 +3,13 @@
 #
 #   nix develop ~/Code/recall#android --command ./deploy.sh
 #
-# Run it from inside that devshell: adb comes from the shell's SDK
-# ($ANDROID_HOME/platform-tools/adb), not from the ambient PATH, so the adb that
-# installs is the one the SDK ships.
+# Run inside that devshell, so adb is the SDK's ($ANDROID_HOME/platform-tools/adb).
 #
-# Two-step device selection, because neither half is sufficient alone. The
-# **address** is needed to bring the transport up over the VPN (`adb connect`;
-# the phone listens on the persistent 5555 set once with `adb tcpip 5555`), and
-# the VPN address is the stable one — the LAN lease drifts, which is why the
-# govee deploy script still carries a dead 192.168.1.133. The **model** is what
-# then picks the target, because a Pixel 5 is usually adb-connected at the same
-# time and the Pixel 9 answers on two transports at once (VPN and mdns).
+# Device selection takes two steps. The address brings the transport up over the VPN
+# (`adb connect`; the phone listens on 5555, set once with `adb tcpip 5555`); the VPN
+# address is stable, the LAN lease is not. The model then picks the target, because a
+# Pixel 5 is often connected too and the Pixel 9 can appear on two transports (VPN and
+# mdns).
 #
 # Overridable: VOLUME_ADDR, VOLUME_MODEL.
 set -euo pipefail
@@ -24,10 +20,8 @@ ADDR="${VOLUME_ADDR:-10.100.0.12}"
 MODEL="${VOLUME_MODEL:-Pixel_9}"
 ADB="$ANDROID_HOME/platform-tools/adb"
 
-# ⚠ **Only if it is not already here.** Connecting unconditionally adds a SECOND
-# transport for the same phone when it is reachable on the LAN too, and every plain
-# `adb` in this repo then dies with "more than one device" — including probe.sh's,
-# which is how this was found on 2026-08-24.
+# Connect only if the phone is not already attached: a second transport for the same
+# phone (e.g. also on the LAN) makes every plain `adb` fail with "more than one device".
 find_serial() {
   "$ADB" devices -l | awk -v m="model:$MODEL" '$0 ~ m && $2 == "device" { print $1; exit }'
 }
@@ -48,32 +42,22 @@ APK="$PWD/app/build/outputs/apk/debug/app-debug.apk"
 
 echo "=== $serial (model:$MODEL) ==="
 "$ADB" -s "$serial" install -r "$APK"
-# Pre-granted so the probe can be driven headlessly — it never shows a permission
-# dialog, so without these a run fails with a SecurityException. CONNECT opens
-# sockets to bonded devices; SCAN resolves the rotating LE address of a GATT
-# control channel, which no bonded-device list can supply.
+# Pre-granted because the probe runs headless and never shows a permission dialog.
+# CONNECT opens sockets to bonded devices; SCAN finds the rotating LE address of a GATT
+# control channel.
 "$ADB" -s "$serial" shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
 "$ADB" -s "$serial" shell pm grant "$PKG" android.permission.BLUETOOTH_SCAN
-# dev-lint: android-deploy allow=launch,fresh-launch — waived deliberately, not because the rule is noise; the block below says why
+# dev-lint: android-deploy allow=launch,fresh-launch — waived deliberately, not because the rule is
+# noise; the block below says why
 #
-# ⚠ **Waived deliberately, not because the rule is noise.** Its two invariants exist
-# so a deploy cannot appear to succeed while the OLD build is still on screen — `am
-# start` on an existing task resumes it rather than recreating it. That hazard does
-# not arise here: `install -r` above kills the running process, so whatever comes
-# back is necessarily the new build. What `-S` would additionally buy is a reset to
-# a freshly-created activity, and that is the precise thing we must NOT do — see
-# below.
+# The rule guards against the old build staying on screen after a deploy. Here
+# `install -r` kills the running process, so whatever comes back is the new build.
 #
-# ⚠ **No `am start` by default, and never `-S`.** The phone keeps Volume in a split
-# screen with the agent console below it, and `am start` re-creates the task in
-# FULLSCREEN — which throws the console out of the split and costs the user a manual
-# rebuild of their layout. `install -r` already kills the running process, so the old
-# build cannot survive on screen; the system relaunches the activity in place, in
-# its own half, with the new code. That is the whole reason `-S` was here, and it is
-# handled without it.
+# No `am start` by default, and never `-S`: the phone keeps Volume in a split screen
+# with the agent console, and `am start` recreates the task fullscreen, breaking the
+# split. After `install -r` the system relaunches the activity in place, in its half.
 #
-# Pass --start when the app genuinely needs foregrounding, knowing it costs the
-# split. probe.sh starts the probe by name when it wants it.
+# Pass --start when the app needs foregrounding, accepting the cost to the split.
 if [[ ${1:-} == --start ]]; then
     "$ADB" -s "$serial" shell am start -n "$PKG/.VolumeActivity" >/dev/null
     echo "installed and FOREGROUNDED on $serial (this drops the split screen)"

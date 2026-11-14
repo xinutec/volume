@@ -1,21 +1,11 @@
 package org.xinutec.volume.protocol
 
 /**
- * The eight gestures the M2 reports, in the order it reports them.
+ * The eight gestures the M2 reports, in its order. The SDK's `GestureType` has 23;
+ * the rest are for other hardware (wire values in `docs/protocols.md`).
  *
- * ⚠ **`GestureType` in the SDK has twenty-three entries; the device answers with
- * eight.** The others are for hardware this model does not have — swipes, dials, a mic
- * button — so they are not modelled here. Their wire values are in `docs/protocols.md`
- * if a different JBL ever needs them.
- *
- * **LEFT_TAP is a physical BUTTON.** The M2's left cup has no touch surface at all,
- * which cost two rounds of "the write is dead" before the button was pressed. Only the
- * right cup is a touch panel.
- *
- * **"Every right-cup gesture refuses writes" was WRONG and stood here for a week.**
- * `aa 77 03 00 0a 06` was accepted at 23:26. Refusals are per ACTION and
- * per gesture, not per cup: `09` wants `0a`, not the `08` play/pause that was tried, and
- * a whole side was written off on the strength of one badly chosen action.
+ * LEFT_TAP is a physical button; only the right cup is a touch panel. Refusals are per
+ * gesture and action, not per cup (`aa 77 03 00 0a 06` is accepted).
  */
 enum class Gesture(
     val wire: Byte,
@@ -37,24 +27,14 @@ enum class Gesture(
 }
 
 /**
- * What a gesture can be bound to — `GestureActionType`, read out of the SDK's own
- * `values_Action` array rather than counted.
+ * What a gesture can be bound to: `GestureActionType`, transcribed from the SDK's
+ * `values_Action` array. Three change the volume, including `VOLUME_CONTROL` at
+ * `0x56`; [volume] marks them and [offerable] is what a UI may show.
  *
- * ⚠ **THREE of these change the volume, not two**, and the third is why this table is
- * transcribed rather than derived: `VOLUME_CONTROL` is `0x56`, far outside the tidy
- * `01`/`02` pair, and it only became visible once the array was read. [volume] marks
- * all three and [offerable] is what any UI may show — see the test that holds it.
- *
- * **The ordinal is NOT the wire value past `0x0d`.** `values_Action` is the identity
- * up to there and then runs *downward* from `0x60`.
- *
- * **AND THE ARRAY IS NOT THE WHOLE SPACE.** This file's docs have now published three
- * wrong tails: `a0…ac`, then `0e`–`16` correcting it, then `54`–`60` correcting that
- * from the SDK array. The device then used **`a1`** for the voice assistant, which is
- * in none of them — and the vendor's own `product_gesture_config.json` lists
- * `activateNativeVoiceAssistant` as `0xA1` and `eQOnOff` as `0xC8`, both outside the
- * array. So `values_Action` is *an* encoding, not *the* encoding, and the only values
- * to state with confidence are the ones a device has been seen to accept.
+ * Past `0x0d` the ordinal is not the wire value (the array then runs down from
+ * `0x60`). The array is not the whole space either: the device used `a1` for the
+ * assistant, and the vendor's `product_gesture_config.json` has `0xA1` and `0xC8`
+ * outside it. Trust only values a device has accepted.
  */
 enum class GestureAction(
     val wire: Byte,
@@ -83,13 +63,9 @@ enum class GestureAction(
     TALK_TO_ASSISTANT(0x5f, "talk to the assistant"),
 
     /**
-     * ⚠ **`a1`, and it is NOT in `values_Action` at all** — measured by
-     * letting the vendor app assign its own Touch Panel bundle and reading the map
-     * back. The device put `a1` on right tap-and-hold while its screen said
-     * "Activating Native Voice Assistant".
-     *
-     * This is the only assistant value here with a device behind it. The `5f`/`60`
-     * above come from the SDK array and have never been accepted by this unit.
+     * `a1`, not in `values_Action`: the vendor app's Touch Panel bundle put it on right
+     * tap-and-hold ("Activating Native Voice Assistant"). The only assistant value seen
+     * accepted; `5f`/`60` are SDK values never accepted here.
      */
     ACTIVATE_ASSISTANT(0xa1.toByte(), "activate the voice assistant"),
     ;
@@ -98,37 +74,30 @@ enum class GestureAction(
         fun of(wire: Byte): GestureAction? = entries.firstOrNull { it.wire == wire }
 
         /**
-         * Everything a control may be bound to from this app.
-         *
-         * ⚠ Derived from [volume], never hand-listed — the whole reason `0x56` was a
-         * near miss is that a hand-kept list of "the volume ones" said two.
+         * What a control may be bound to from this app: derived from [volume], never hand-listed.
          */
         val offerable: List<GestureAction> get() = entries.filterNot { it.volume }
     }
 }
 
 /**
- * JBL gestures — `aa 77`, read and written.
+ * JBL gestures: `aa 77`, read and written.
  *
  * ```
- * → aa 77 02 01 ff              ← aa 77 <1+2N> 02 [<gesture> <action>]…
- * → aa 77 03 00 <g> <a>         ← aa 77 03 02 <g> <action it actually took>
- * → aa 77 <1+2N> 00 [<g> <a>]…  the whole map at once
+ * -> aa 77 02 01 ff              <- aa 77 <1+2N> 02 [<gesture> <action>]...
+ * -> aa 77 03 00 <g> <a>         <- aa 77 03 02 <g> <action it actually took>
+ * -> aa 77 <1+2N> 00 [<g> <a>]...  the whole map at once
  * ```
  *
- * The length is `1 + 2N`: the operator, then a pair per gesture. That is
- * `CmdGen.genSetGestureInBach77` — `combine()` writes the payload length at index 2 —
- * and the read reply's own `11` = 1 + 16 agrees with it.
+ * The length is `1 + 2N` (`CmdGen.genSetGestureInBach77`; the read's `11` = 1 + 16
+ * agrees).
  *
- * ⚠ **A REFUSED ACTION IS SILENTLY COERCED TO [GestureAction.NONE], WHICH CLEARS THE
- * BINDING.** The device does not reject the frame; it answers with a status naming the
- * gesture and `00`. So a failed write is *destructive*, not inert, and [changed] exists
- * so a caller can tell "it took" from "it wiped what was there". Measured: the left
- * button accepts eight actions and refuses `03`, `07`, `08` and every assistant — a
- * subset with no pattern, since `07` ANC is refused where `0c` ANC-off is taken.
+ * A refused action is coerced to [GestureAction.NONE], clearing the binding: the reply
+ * names the gesture and `00`. So a failed write is destructive, and [changed] tells
+ * "took" from "wiped". The left button refuses `03`, `07`, `08` and every assistant,
+ * with no visible pattern.
  *
- * `ff` is a read sentinel with no place in the gesture table, and `aa 71`/`aa 72` are
- * the SDK's *old* single-gesture pair. `aa 77` does both jobs here.
+ * `ff` is a read sentinel; `aa 71`/`aa 72` are the SDK's older single-gesture pair.
  */
 object JblGestures {
     const val CMD: Byte = 0x77
@@ -137,7 +106,7 @@ object JblGestures {
     private const val SET: Byte = 0x00
     private const val STATUS: Byte = 0x02
 
-    /** ⚠ Not a [Gesture]: the wire uses `ff` for ALL, and the table has no such entry. */
+    /** Not a [Gesture]: the wire uses `ff` for all. */
     private const val EVERY: Byte = 0xff.toByte()
 
     fun get(): OutFrame = Bes.encode(CMD, GET, EVERY)
@@ -145,11 +114,8 @@ object JblGestures {
     fun set(g: Gesture, a: GestureAction): OutFrame = Bes.encode(CMD, SET, g.wire, a.wire)
 
     /**
-     * Every binding in a status frame, or null if this is not one.
-     *
-     * Pairs whose gesture or action is unknown are DROPPED rather than guessed, and
-     * an odd trailing byte makes the whole frame null: a map with a bogus row in it is
-     * worse than no map, because it renders as a fact.
+     * Every binding in a status frame, or null. Unknown gestures or actions are dropped;
+     * an odd trailing byte makes the frame null.
      */
     fun state(reply: ByteArray): Map<Gesture, GestureAction>? {
         if (reply.size < 4) return null
@@ -168,20 +134,15 @@ object JblGestures {
     }
 
     /**
-     * What a write actually did: the action the device reports for [g], or null if the
-     * reply was not a status frame for it.
+     * The action the device reports for [g] after a write, or null if this is not its status frame.
      */
     fun changed(reply: ByteArray, g: Gesture): GestureAction? = state(reply)?.get(g)
 }
 
 /**
- * What a gesture write actually did.
- *
- * ⚠ **Four outcomes rather than [Confirmation]'s three, because a refusal here DESTROYS
- * something.** The device answers a refused action with `<gesture> 00` — a perfectly
- * well-formed status frame saying the binding is now empty. So "it did not take" and "it
- * took the previous value away" are the same wire event, and a writer that reports
- * `Contradicted` for both is telling the owner their button still works when it does not.
+ * What a gesture write did. Four outcomes, not [Confirmation]'s three, because a
+ * refusal clears the binding (`<gesture> 00`), and the owner must know whether it was
+ * restored.
  */
 sealed interface GestureWrite {
     /** The device took it. */
@@ -190,10 +151,8 @@ sealed interface GestureWrite {
     ) : GestureWrite
 
     /**
-     * Refused, and the binding that was there is back.
-     *
-     * ⚠ [restored] is what the device REPORTS after the second write, not what was asked
-     * for — the restore is a write like any other and is believed the same way.
+     * Refused, and the old binding is back. [restored] is what the device reports after
+     * the restore write.
      */
     data class RefusedAndRestored(
         val wanted: GestureAction,
@@ -201,17 +160,14 @@ sealed interface GestureWrite {
     ) : GestureWrite
 
     /**
-     * ⚠ **Refused, and the restore did not stick either — the binding is now empty.**
-     *
-     * The loud case. It has never been observed, and it must still exist: the restore is
-     * a second write down the same path that just refused one, and assuming it works
-     * because it usually does is how a silent wipe gets reported as a tidy refusal.
+     * Refused, and the restore did not take: the binding is now empty. Never observed, but
+     * the restore uses the path that just refused.
      */
     data class RefusedAndLost(
         val wanted: GestureAction,
         val was: GestureAction,
     ) : GestureWrite
 
-    /** No status frame came back, so nothing is known — including whether it wrote. */
+    /** No status frame came back, so nothing is known, including whether it wrote. */
     data object Unanswered : GestureWrite
 }

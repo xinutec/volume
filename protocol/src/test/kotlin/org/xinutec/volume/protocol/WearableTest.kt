@@ -4,11 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Every value here was read off the user's phone
- * (`dumpsys bluetooth_manager`), not invented — a class of device made up to suit
- * the rule would prove only that the rule matches itself.
- */
+/** Every value here was read from the user's phone (`dumpsys bluetooth_manager`). */
 class WearableTest {
     @Test
     fun `the four drivable pairs are not ruled out`() {
@@ -17,26 +13,20 @@ class WearableTest {
     }
 
     /**
-     * **The one that decides the design.** The renamed QC35 reports `0x001F00` —
-     * uncategorised, byte-identical to a Fitbit. An allow-list of headphone classes
-     * would silently drop a device this app drives today, and a missing card is
-     * invisible in a way a spurious one is not.
+     * The renamed QC35 reports `0x001F00`, uncategorised like a Fitbit: an allow-list of
+     * headphone classes would drop it.
      */
     @Test
     fun `an uncategorised device is NOT ruled out`() {
         assertTrue(Wearable.couldBeHeadphones(0x001F00))
     }
 
-    /**
-     * ⚠ The case this exists for: speakers that offer SPP and never leave the room,
-     * so they list as drivable and their Connect button can only fail slowly.
-     */
+    /** Speakers that offer SPP must not list as drivable headphones. */
     @Test
     fun `speakers are ruled out`() {
         assertTrue(Wearable.couldBeHeadphones(0x240418)) // control: audio, not a speaker
-        // ⚠ Still false, and still right: this says what the CLASS claims. The
-        // SoundLink Revolve is listed anyway because `DeviceController.drivable`
-        // asks the Registry FIRST and a positive identification beats this.
+        // False by class; the SoundLink Revolve is still listed because
+        // `DeviceController.drivable` asks the Registry first.
         assertFalse(Wearable.couldBeHeadphones(0x240414)) // ACTON II, Crowley, SoundLink
     }
 

@@ -21,35 +21,25 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * RFCOMM: Bose, Sony and the JLab.
- *
- * ⚠ **This holds its connection open for its whole life**, as does [GattTransport],
- * because that is what [Transport] means and what the devices require. A per-packet
- * implementation would satisfy the type and silently break Bose writes and Sony
- * reads — the failure looks like a wrong field, not like a disconnection.
+ * RFCOMM: Bose, Sony and the JLab. Holds its connection open for its whole life, as
+ * [GattTransport] does, as a [Transport] must: Bose writes and Sony reads need one
+ * connection.
  */
 class RfcommTransport private constructor(
     private val socket: BluetoothSocket,
     private val perMs: Long,
     private val quietMs: Long,
     /**
-     * ⚠ **When the PROTOCOL says the exchange is finished**, so the read can stop
-     * instead of waiting out [quietMs] on a device that has already answered.
-     *
-     * Null for channels with no such rule, which keeps the timeout behaviour exactly as
-     * it was — Sony's framing is escaped and length-prefixed but its exchanges are a
-     * session rather than a request and a reply, and inventing a terminator for it would
-     * be guessing at the one protocol here that has already punished guessing.
+     * When the protocol says the exchange is finished, so the read stops without waiting
+     * out [quietMs]. Null for channels with no such rule (the Sony's exchanges are a
+     * session, not request/reply).
      */
     private var finished: ((sent: ByteArray, got: ByteArray) -> Boolean)? = null,
 ) : Link {
     companion object {
         /**
-         * Open [uuid] on [device], draining whatever it volunteers on connect.
-         *
-         * ⚠ The drain is not tidiness. These devices greet, and an ungreeted first
-         * exchange returns the greeting — which reads exactly like an answer to
-         * whatever you asked first, and did once.
+         * Opens [uuid] on [device] and drains what it volunteers on connect; otherwise the
+         * greeting comes back as the answer to the first request.
          */
         fun open(
             adapter: BluetoothAdapter,
@@ -83,15 +73,13 @@ class RfcommTransport private constructor(
     override fun exchange(packet: OutFrame): ByteArray {
         send(packet)
         val done = finished
-        // ⚠ Checked after every chunk, not only on quiet: the terminator can arrive in
-        // the same chunk as the frames before it — this device batches.
+        // Checked after every chunk: the terminator can arrive with the frames before it.
         return window(perMs, quietMs, ::chunk) { got -> done != null && done(packet.bytes, got) }
     }
 
     /**
-     * ⚠ **Sending an ack restarts the quiet timer.** Having just unblocked a
-     * stop-and-wait device is precisely when more is expected, and treating that
-     * moment as silence would close the window on the frame the ack just released.
+     * Sending an ack restarts the quiet timer: a stop-and-wait device sends its next frame
+     * right after.
      */
     override fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray {
         send(packet)
@@ -99,14 +87,8 @@ class RfcommTransport private constructor(
     }
 
     /**
-     * Adopt a terminator **after** the device has been identified.
-     *
-     * ⚠ **A renamed device is identified by ASKING it**, which means the socket is open
-     * before anyone knows what is on the other end — so the rule cannot be chosen at
-     * construction for exactly the devices most likely to need it. The user's QC35 is
-     * called "Example Bose QC35", `Registry.fromAdvertisement` therefore returns null,
-     * and the whole early-stop change missed it while looking wired. The card said
-     * "**(renamed)**" the entire time.
+     * Adopts a terminator after the device is identified. A renamed device is identified by
+     * asking it, so the socket opens before the rule can be chosen.
      */
     fun endsWith(f: (sent: ByteArray, got: ByteArray) -> Boolean) {
         finished = f
@@ -118,9 +100,8 @@ class RfcommTransport private constructor(
     }
 
     /**
-     * A **shorter** window than [exchange] uses. Nothing was sent, so there is no
-     * round trip to wait out — this is only asking whether the device has since said
-     * anything, and paying the full 1.5 s for "no" on every settings read would be felt.
+     * A shorter window than [exchange]: nothing was sent, so this only asks whether the
+     * device has said anything since.
      */
     override fun receive(): ByteArray = readFor(perMs / 3, quietMs)
 
@@ -133,8 +114,8 @@ class RfcommTransport private constructor(
     private val buf = ByteArray(4096)
 
     /**
-     * Whatever arrives within [waitMs], or null. Polls rather than blocks: a blocking
-     * read on a BT socket cannot be interrupted.
+     * Whatever arrives within [waitMs], or null. Polls: a blocking read on a BT socket
+     * cannot be interrupted.
      */
     private fun chunk(waitMs: Long): ByteArray? {
         val input = socket.inputStream
@@ -149,11 +130,8 @@ class RfcommTransport private constructor(
 }
 
 /**
- * GATT: the JBL, and the only device here not on RFCOMM.
- *
- * ⚠ Reached at a **scanned** address with `autoConnect = false` — see [connect] for
- * why both halves of that matter and how each fails if you get it wrong. The probe
- * ([Gatt]) connects and writes through here too.
+ * GATT: the JBL, the only device here not on RFCOMM. Reached at a scanned address with
+ * `autoConnect = false` ([connect]). The probe ([Gatt]) uses it too.
  */
 class GattTransport private constructor(
     private val gatt: BluetoothGatt,
@@ -163,7 +141,7 @@ class GattTransport private constructor(
     private val perMs: Long,
     private val quietMs: Long,
 ) : Link {
-    /** The outcome of the write in flight, as the GATT callback reports it. */
+    /** The outcome of the write in flight, from the GATT callback. */
     internal class WriteAcks {
         @Volatile private var pending = CountDownLatch(0)
 
@@ -191,7 +169,7 @@ class GattTransport private constructor(
         fun await(ms: Long) = pending.await(ms, TimeUnit.MILLISECONDS)
     }
 
-    /** Every callback the stack makes on one link, as latches a blocking caller waits on. */
+    /** Every callback on one link, as latches a blocking caller waits on. */
     internal class Callbacks : BluetoothGattCallback() {
         val notifications = LinkedBlockingQueue<ByteArray>()
         val writes = WriteAcks()
@@ -204,7 +182,7 @@ class GattTransport private constructor(
         @Volatile var dead = false
             private set
 
-        /** Expect the next step's callback. */
+        /** Expects the next step's callback. */
         fun arm() {
             step = CountDownLatch(1)
         }
@@ -218,8 +196,8 @@ class GattTransport private constructor(
 
         override fun onConnectionStateChange(g: BluetoothGatt, s: Int, new: Int) {
             if (new != BluetoothProfile.STATE_CONNECTED) {
-                // Release whatever is waiting, or a dropped link hangs for the full
-                // step timeout on every remaining call.
+                // Release waiters, or a dropped link hangs every remaining call for the full step
+                // timeout.
                 dead = true
                 writes.drop()
             }
@@ -249,8 +227,8 @@ class GattTransport private constructor(
     }
 
     /**
-     * An LE link with its services discovered and no channel bound yet: what the probe
-     * maps, and what [subscribe] makes a transport of.
+     * An LE link with services discovered and no channel bound: what the probe maps and [subscribe]
+     * uses.
      */
     class Connection internal constructor(
         private val gatt: BluetoothGatt,
@@ -259,8 +237,8 @@ class GattTransport private constructor(
         val services: List<BluetoothGattService> get() = gatt.services
 
         /**
-         * Subscribe to [notify] and write through [write], both on [service]. Closes the
-         * link when it fails, and says which step did.
+         * Subscribes to [notify] and writes via [write], both on [service]. Closes the link on
+         * failure, naming the step.
          */
         fun subscribe(
             service: UUID,
@@ -281,8 +259,8 @@ class GattTransport private constructor(
                     )
             val w = svc.getCharacteristic(write) ?: return fail("no write characteristic $write")
             val n = svc.getCharacteristic(notify) ?: return fail("no notify characteristic $notify")
-            // Both halves: local routing, then telling the peer. Doing only the first
-            // succeeds everywhere and delivers nothing.
+            // Both halves: local routing, then the descriptor write to the peer. The first alone
+            // succeeds and delivers nothing.
             if (!gatt.setCharacteristicNotification(n, true)) {
                 return fail("setCharacteristicNotification refused")
             }
@@ -291,8 +269,7 @@ class GattTransport private constructor(
             gatt.writeDescriptor(ccc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
             if (!cb.await(STEP_MS)) return fail("CCC write timed out")
             val t = GattTransport(gatt, w, cb.notifications, cb.writes, perMs, quietMs)
-            // Drain what the device volunteers on subscribe, so the first request's
-            // window is not polluted by a greeting.
+            // Drain what the device volunteers on subscribe, before the first request.
             t.collect(700, 300)
             return GattStep.Done(t)
         }
@@ -310,12 +287,10 @@ class GattTransport private constructor(
         private const val STEP_MS = 10_000L
 
         /**
-         * Connect [device] over LE and discover its services.
-         *
-         * ⚠ [device] should come from [Scan], and [autoConnect] stays false for it: a
-         * rotating private address never advertises under the same value twice, so an
-         * accept-list wait can only time out. Measured on the JBL: `true` gives status
-         * 135 after 45 s, `false` connects in about a second.
+         * Connects [device] over LE and discovers its services. [device] should come from
+         * [Scan], with [autoConnect] false: a rotating address never reappears, so an
+         * accept-list wait times out (JBL: `true` fails with status 135 after 45 s, `false`
+         * connects in about a second).
          */
         fun connect(
             context: Context,
@@ -337,8 +312,7 @@ class GattTransport private constructor(
                     "no LE connection to ${device.address} in ${connectMs}ms (status ${cb.lastStatus})",
                 )
             }
-            // Before discovery: the default 23-byte MTU truncates any longer reply,
-            // and a truncated reply looks like a different, shorter command.
+            // Before discovery: the default 23-byte MTU truncates longer replies.
             cb.arm()
             g.requestMtu(517)
             cb.await(STEP_MS)
@@ -354,7 +328,7 @@ class GattTransport private constructor(
             return GattStep.Done(c)
         }
 
-        /** [connect], then [Connection.subscribe]: the transport a session drives. */
+        /** [connect], then [Connection.subscribe]: the transport a session uses. */
         fun open(
             context: Context,
             device: BluetoothDevice,
@@ -368,33 +342,21 @@ class GattTransport private constructor(
             }
     }
 
-    /** Whether the link has gone, so a caller can stop rather than fail every write after. */
+    /** Whether the link has gone, so a caller can stop. */
     val down: Boolean get() = writes.dropped
 
     override fun exchange(packet: OutFrame): ByteArray {
-        // ⚠ **Drop anything already queued before asking.** Whatever is sitting here
-        // arrived before this request, so it CANNOT be its reply — it is an
-        // unsolicited status frame the device sent on its own. Without this, the
-        // next `exchange` returns that stale frame and the caller reads it as the
-        // answer: measured on the JBL (#953), where a read a few seconds
-        // after a confirmed ANC write reported OFF, every time, worn or not. Two
-        // reads back to back gave `OFF then AMBIENT` — the device was never wrong,
-        // the queue was one frame behind.
-        //
-        // The greeting drained at [open] is the same trap, once. This is it
-        // recurring inside a session that stays open, which only became possible
-        // when sessions started being reused rather than closed after each use.
+        // Drop anything already queued: it arrived before this request, so it is an
+        // unsolicited status frame, not the reply. Otherwise the reply is one frame behind
+        // (a read after an ANC write reported the previous state).
         notifications.clear()
         send(packet)
         return collect(perMs, quietMs)
     }
 
     /**
-     * ⚠ **No device on this transport acks anything**, so [acksFor] returns an empty
-     * list for every one of them and this is [exchange] with a callback that never
-     * fires. It is implemented rather than refused because a transport that threw here
-     * would make the interface a lie about what a caller may do — and the day a GATT
-     * device does want acking, this is where it goes.
+     * No GATT device here uses acks, so [acksFor] always returns empty; implemented for
+     * the interface.
      */
     override fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray {
         notifications.clear()
@@ -403,8 +365,8 @@ class GattTransport private constructor(
     }
 
     /**
-     * Write, and throw unless the device acknowledged it — as an RFCOMM write throws
-     * on a dead socket. An unchecked refusal would read as "the device did not answer".
+     * Writes, and throws unless the device acknowledged it, as an RFCOMM write throws on a
+     * dead socket.
      */
     override fun send(packet: OutFrame) {
         if (writes.dropped) throw IOException("GATT link is down")
@@ -424,13 +386,8 @@ class GattTransport private constructor(
     }
 
     /**
-     * ⚠ **Does NOT clear first, and that is the whole difference from [exchange].**
-     * There, a queued frame cannot be the reply to a request not yet sent, so it is
-     * dropped. Here nothing is being asked, so a queued frame is exactly what the
-     * caller wants — it is the late answer or the volunteered notification.
-     *
-     * The two are one line apart on purpose: #953 was caused by the clear being
-     * missing, and this is the one place it must not happen.
+     * Does not clear the queue first, unlike [exchange]: with nothing asked, a queued frame
+     * is the late answer or the notification the caller wants.
      */
     override fun receive(): ByteArray = collect(perMs / 3, quietMs)
 
@@ -441,7 +398,7 @@ class GattTransport private constructor(
         }
     }
 
-    /** Flatten notifications: a long reply is split by MTU, and the split is noise. */
+    /** Notifications joined: a long reply is split by MTU. */
     private fun collect(totalMs: Long, quietMs: Long): ByteArray = window(totalMs, quietMs, ::chunk)
 
     private fun chunk(waitMs: Long): ByteArray? = notifications.poll(waitMs, TimeUnit.MILLISECONDS)
@@ -459,11 +416,9 @@ sealed interface GattStep<out T> {
 }
 
 /**
- * Read one reply window: until [totalMs] passes, until [quietMs] passes with nothing new
- * once something has arrived, or until [onData] says the reply is complete.
- *
- * [next] waits up to the given milliseconds for the next chunk and returns null if none
- * came. Both transports read through here, so a window means the same thing on each.
+ * Reads one reply window: until [totalMs] passes, until [quietMs] passes with nothing
+ * new after data has arrived, or until [onData] says the reply is complete. [next] waits
+ * up to the given time for the next chunk. Both transports use this.
  */
 internal fun window(
     totalMs: Long,
@@ -488,11 +443,8 @@ internal fun window(
 }
 
 /**
- * An `onData` for [window] that sends each ack [acksFor] finds, once, as it is found.
- *
- * ⚠ **Sending an ack is new data's moment, so the quiet timer restarts with it.** Having
- * just unblocked a stop-and-wait device is when more is expected; treating that moment as
- * silence would close the window on the frame the ack just released.
+ * An `onData` for [window] that sends each ack [acksFor] finds, once. Sending one
+ * restarts the quiet timer, since the device's next frame follows.
  */
 internal fun acking(
     acksFor: (ByteArray) -> List<OutFrame>,

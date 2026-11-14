@@ -6,13 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Most of these pin the framing this code *implements*, and on their own they would
- * only prove the file self-consistent — a green suite plus a silent headphone once
- * meant exactly that.
- *
- * The two at the end are different: they decode a **captured XM4 frame** whose
- * length, checksum and escape are consistent under one reading only, which is what
- * turned the hypothesis into a measurement.
+ * Most of these pin the framing as implemented. The two at the end decode a captured XM4
+ * frame whose length, checksum and escaping are consistent under one reading only.
  */
 class SonyFrameTest {
     @Test
@@ -42,7 +37,7 @@ class SonyFrameTest {
         assertEquals(Hex.format(payload), Hex.format(frames[0].payload))
     }
 
-    /** A payload byte equal to a marker must not be able to end the frame early. */
+    /** A payload byte equal to a marker cannot end the frame early. */
     @Test
     fun `escapes marker bytes and survives the round trip`() {
         val payload = Hex.parse("3e3c3d")
@@ -76,7 +71,7 @@ class SonyFrameTest {
         assertEquals(2, SonyFrame.decodeAll(a.bytes + b.bytes).size)
     }
 
-    /** A truncated tail is dropped rather than half-decoded, so the caller can read on. */
+    /** A truncated tail is left undecoded, so the caller can read on. */
     @Test
     fun `a partial trailing frame is ignored`() {
         val whole = SonyFrame.encode(SonyFrame.TYPE_DATA_MDR, 0, Hex.parse("0000"))
@@ -85,16 +80,9 @@ class SonyFrameTest {
     }
 
     /**
-     * The frame that settled the framing: the XM4's band table,
-     * copied whole off the wire.
-     *
-     * **It decides escaping, length and checksum at once, and only one reading of
-     * all three is consistent.** Twenty-two bytes arrive but the header declares
-     * twenty-one; the checksum `54` holds over the unescaped body and not the escaped
-     * one. So `3d 2e` is an escaped `3e`, the length counts the payload after
-     * unescaping, and the sum is taken before escaping — which is what [SonyFrame]
-     * had assumed from an unrelated project, unverified, for as long as no captured
-     * frame happened to contain a marker byte.
+     * The XM4's band table, whole: 22 bytes arrive and the header declares 21, and checksum
+     * `54` holds only over the unescaped body. So `3d 2e` is an escaped `3e`, the length
+     * counts the unescaped payload, and the sum is taken before escaping.
      */
     @Test
     fun `the captured band table decodes, and its escape is what makes it consistent`() {
@@ -110,7 +98,7 @@ class SonyFrameTest {
             "5b 01 06 10 00 01 01 01 90 01 03 e8 01 09 c4 01 18 9c 01 3e 80",
             Hex.format(f.payload),
         )
-        // And the payload the frame really carried says 16 kHz exactly, not 15662.
+        // The payload says 16 kHz exactly, not 15662.
         assertEquals(listOf(400, 1000, 2500, 6300, 16000), SonyEq.bands(f.payload))
     }
 

@@ -1,44 +1,35 @@
 package org.xinutec.volume.protocol
 
 /**
- * Jieli's RCSP — the control protocol behind a `JL_SPP` service record.
+ * Jieli's RCSP, the control protocol behind a `JL_SPP` service record.
  *
  * ```
- * fe dc ba <flags> <opcode> <len: 2 BE> <param…> ef
+ * fe dc ba <flags> <opcode> <len: 2 BE> <param...> ef
  *          flags: 80 = command, |40 = a response is wanted
  *          param[0] = the sequence number, on a command
  * ```
  *
- * ✅ **Read out of `com/jieli/bluetooth` in the JLab APK**, not guessed:
- * `ParseHelper.packSendBasePacket` assembles exactly this, `ParseHelper`'s four framing
- * constants are the head and tail, and `CHexConver.int2byte2` writes the length high
- * byte first. There is no checksum — the assembler sizes the whole frame at
- * `paramLen + 8`, which is the three head bytes, flags, opcode, two length bytes and
- * the tail, with nothing left over.
+ * From `com/jieli/bluetooth` in the JLab APK (`ParseHelper.packSendBasePacket`;
+ * `CHexConver.int2byte2` writes the length high byte first). No checksum: the frame is
+ * `paramLen + 8` bytes. The framing constants are signed in the smali (`-0x2t` is `0xfe`).
  *
- * ⚠ **The framing constants are SIGNED in smali**, the same trap as the Sony tables:
- * `PREFIX_FLAG_FIRST` reads `-0x2t` and is `0xfe`. A parser that took them unsigned
- * would find none of them.
- *
- * **No device here has answered this yet.** The JLab's APK carries Jieli's SDK
- * because it is a rebranded QCY app bundling six chip SDKs; the NewPie 32 advertises
- * `JL_SPP` and is silent until asked. Those are two separate facts and neither is a
- * reply. Until one arrives this is a description of the SDK, not of a device.
+ * No device has answered this yet: the JLab app bundles the SDK, and the NewPie 32
+ * advertises `JL_SPP`; neither is a reply.
  */
 object Rcsp {
-    /** `fe dc ba`, from `ParseHelper.PREFIX_FLAG_FIRST`/`SECOND`/`THIRD`. */
+    /** `fe dc ba`: `ParseHelper.PREFIX_FLAG_FIRST`/`SECOND`/`THIRD`. */
     val HEAD = byteArrayOf(0xfe.toByte(), 0xdc.toByte(), 0xba.toByte())
 
-    /** `ef`, from `ParseHelper.END_FLAG`. */
+    /** `ef`: `ParseHelper.END_FLAG`. */
     const val TAIL: Byte = 0xef.toByte()
 
-    /** Set in the flags byte when the frame is a command rather than a response. */
+    /** Flags bit: a command rather than a response. */
     const val COMMAND: Int = 0x80
 
-    /** Set in the flags byte to ask the device to answer. */
+    /** Flags bit: asks the device to answer. */
     const val WANT_RESPONSE: Int = 0x40
 
-    /** Head, flags, opcode, two length bytes and the tail — everything but the param. */
+    /** Head, flags, opcode, two length bytes and the tail: everything but the param. */
     const val OVERHEAD = 8
 
     private const val FLAGS = 3
@@ -47,11 +38,8 @@ object Rcsp {
     private const val PARAM = 7
 
     /**
-     * A command frame carrying [params] after the sequence number.
-     *
-     * ⚠ **[sn] is part of the PARAM block, not the header** — `packSendBasePacket`
-     * copies it to `param[0]` and the length counts it. Sizing a frame as though the
-     * sequence number were a header field puts every later byte one place out.
+     * A command frame with [params] after the sequence number. [sn] is in the param block,
+     * not the header: the length counts it.
      */
     fun command(
         opcode: Int,
@@ -73,13 +61,9 @@ object Rcsp {
     }
 
     /**
-     * The opcode a frame carries, or null if it is not one of these frames.
-     *
-     * ⚠ **Recognition is the head and the opcode byte, NOT a whole valid frame.**
-     * Requiring [OVERHEAD] here made a truncated RCSP frame fall through [Hazards]'
-     * RCSP arm into the Bose one — caught by a control that sent a short
-     * `fe dc ba … 22` and watched it be described as "Bose block fe". A deny-list that
-     * a malformed frame walks past is not one.
+     * The opcode of an RCSP frame, or null. Needs only the head and the opcode byte, not a
+     * complete frame, so a truncated frame is still recognised (and refused by [Hazards])
+     * rather than read as Bose.
      */
     fun opcode(frame: ByteArray): Int? {
         if (frame.size <= OPCODE) return null
@@ -90,19 +74,17 @@ object Rcsp {
 
 /**
  * The RCSP opcodes this repo names, from `com/jieli/bluetooth/constant/Command.smali`.
- *
- * ⚠ **Named, not offered.** Nothing here is wired to a driver; the reads are the
- * candidates for a first bounded exchange and the rest are here so [Hazards] can refuse
- * them by name rather than by number.
+ * None is wired to a driver: the reads are candidates for a first exchange, the rest
+ * are named so [Hazards] can refuse them.
  */
 object RcspCommand {
-    // Reads — no state changes behind any of these.
+    // Reads: none changes state.
     const val GET_TARGET_FEATURE_MAP = 0x02
     const val GET_TARGET_INFO = 0x03
     const val GET_SYS_INFO = 0x07
     const val GET_DEVICE_CONFIG_INFO = 0xd9
 
-    // ⛔ Destructive. See [Hazards].
+    // Destructive; see [Hazards].
     const val DISCONNECT_CLASSIC_BLUETOOTH = 0x06
     const val EXTERNAL_FLASH_IO_CTRL = 0x1a
     const val FILE_BROWSE_DELETE = 0x1f

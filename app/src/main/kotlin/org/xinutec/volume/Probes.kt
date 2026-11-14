@@ -36,21 +36,15 @@ import org.xinutec.volume.protocol.setMultipoint
 import java.util.UUID
 
 /**
- * Everything the #783 probe does, with no opinion about who is asking.
+ * Everything the probe does, independent of the caller. Extracted from [MainActivity]
+ * so [ProbeService] can run it: an Activity can be started without receiving the
+ * intent (`am start` brings the task forward and `onNewIntent` never fires), while a
+ * Service gets `onStartCommand` for every start. [emit] is the only difference
+ * between callers.
  *
- * ⚠ **Extracted from [MainActivity] so a Service could run it too**, which is the
- * point: an Activity can be told to start and simply not receive the intent —
- * `am start` answers "its current task has been brought to the front", `onNewIntent`
- * never fires, and the run silently does not happen (#967). A started Service has no
- * such state: `onStartCommand` is called for every start, by contract.
- *
- * [emit] is the only thing that differs between callers. [MainActivity] appends to a
- * TextView as well as the log, so a run can be watched while the headphones are on
- * your head; [ProbeService] logs only, which is where `probe.sh` reads from anyway.
- *
- * ⚠ Hearing safety: this sends whatever it is given. Probe with reads. Do not use a
- * volume command as the round-trip proof, and restore any level touched for a test in
- * the same step.
+ * Hearing safety: this sends whatever it is given. Probe with reads, never use a
+ * volume command as the round-trip test, and restore any level touched in the same
+ * step.
  */
 class Probes(
     private val context: Context,
@@ -113,17 +107,10 @@ class Probes(
     }
 
     /**
-     * What the bonded device at [mac] speaks, or null if it is not bonded.
-     *
-     * ⚠ **A uuid is not a protocol here.** SPP is the QC45's and QC35's control channel
-     * AND the JLab JBuds' ([org.xinutec.volume.protocol.Registry]), so a rule keyed on
-     * the uuid would read the JLab's ordinary read as a malformed BMAP frame.
-     * [Channels.detect] already knows SPP is ambiguous and answers `NONE` for a device
-     * it cannot name.
-     *
-     * Null on any failure, including a missing permission — this feeds a syntax check
-     * that must not fire without evidence, and an exception here would otherwise turn a
-     * permissions problem into a refused frame.
+     * What the bonded device at [mac] speaks, or null. Not from the UUID: SPP carries Bose
+     * and the JLab ([Channels.detect] answers `NONE` when it cannot tell). Null on any
+     * failure, including missing permission, since it feeds a check that must only fire
+     * on evidence.
      */
     private fun protocolOf(
         adapter: android.bluetooth.BluetoothAdapter,
@@ -180,22 +167,16 @@ class Probes(
         val totalMs = intent.getIntExtra("wait", 3000).toLong()
         val quietMs = intent.getIntExtra("quiet", 600).toLong()
 
-        // ⚠ **Before the frame is built, and before the socket is opened.** This is the
-        // last point where a hand-typed payload is still just bytes on this side. The
-        // Sony's `38` means different things per table, so the type byte goes in too.
-        //
-        // **The protocol comes from the DEVICE, not the uuid**, because SPP carries
-        // both BMAP and the JLab's own framing — see `Hazards.boseLength`. Resolved
-        // here rather than passed in, so a caller that goes straight to the service
-        // cannot skip it. Null when nothing is bonded at that address, which keeps the
-        // old behaviour instead of guessing.
+        // Checked here, before the frame is built or the socket opened. The protocol is
+        // resolved from the device here (SPP carries BMAP and the JLab's framing;
+        // `Hazards.boseLength`), so a caller going straight to the service cannot skip it.
+        // Null when nothing is bonded at that address.
         val protocol = protocolOf(adapter, mac)
         val table = SonyFrame.tableOf(type)
         val admitted = admitted(uuid, payload, table, intent, protocol) ?: return
         if (dryRun(uuid, listOf(payload), table, intent)) return
 
-        // ⚠ The hazard was judged on the PAYLOAD, and the Sony arm re-frames that same
-        // payload — the envelope cannot smuggle different bytes past the check.
+        // The check judged the payload; this frames that same payload.
         val wire = if (raw) admitted else SonyFrame.encode(type, seq, payload)
 
         emit("→ ${if (raw) "raw" else "sony type=%02x seq=%02x".format(type, seq)} to $mac")
@@ -223,9 +204,8 @@ class Probes(
         if (!raw) {
             val frames = SonyFrame.decodeAll(r.received)
             if (frames.isEmpty()) {
-                // The framing is measured, not assumed (docs/sony-settings.md), so
-                // this now means a partial read or a device that is not answering —
-                // it is no longer a reason to doubt SonyFrame.
+                // The framing is confirmed (docs/sony-settings.md); this means a partial read or a
+                // silent device.
                 emit("  (no complete Sony frame — truncated, or nothing was sent)")
             } else {
                 frames.forEach { emit("  $it") }
@@ -234,18 +214,10 @@ class Probes(
     }
 
     /**
-     * The payload as something that CAN be sent, or null — and null means refused.
-     *
-     * ⚠ **This is [Hazards.admit]'s only caller, and [Transport] is why that is enough:**
-     * hand-typed bytes cannot become an [OutFrame] any other way, so the check is no
-     * longer a call somebody remembers to make before the send — it is the send's input.
-     *
-     * **Refusing is the default and `force` is per-call.** The probe's job is to send
-     * whatever it is given, so this cannot be a mode that gets left on: a session that
-     * needs `aa 95` types it once, for that one packet, having read why.
-     *
-     * Prints the reason and the bytes together. "Refused" without the payload is not
-     * checkable against the docs, and the docs are where the consequence is argued.
+     * The payload as a sendable frame, or null when refused. The only caller of
+     * [Hazards.admit]; [Transport] accepts nothing else, so the check is the send's input.
+     * Refusal is the default and `force` is per call. Prints the reason with the bytes so
+     * it can be checked against the docs.
      */
     private fun admitted(
         uuid: String?,
@@ -254,10 +226,8 @@ class Probes(
         intent: Intent,
         protocol: Channels.Protocol? = null,
     ): OutFrame? {
-        // ⚠ **Printed for every send, allowed or refused, and BEFORE the verdict.** The
-        // hex is not checkable by a person — `aa 77 03 00 06 05` and `…05 06` differ by a
-        // transposition and bind different buttons — so the sentence is what makes a
-        // wrong frame visible while it can still be stopped. #1038.
+        // Printed for every send, before the verdict: the sentence makes a wrong frame
+        // visible while it can still be stopped.
         emit("  means: ${Frames.describe(uuid, payload, table)}")
         return when (
             val a =
@@ -288,16 +258,9 @@ class Probes(
     }
 
     /**
-     * Every packet of a multi-packet run, checked before ANY of them is sent.
-     *
-     * ⚠ **FAIL CLOSED ACROSS THE WHOLE RUN.** `seq` exists because some writes are
-     * transactional — an operator-`05` Start and then the change — so sending the
-     * allowed prefix of a refused run is worse than sending nothing: it leaves the
-     * device half-way through a transaction nobody finished. Every packet is judged
-     * first, then the run goes or does not.
-     *
-     * **Judged on the payloads, not the wire bytes**, exactly as [send] does: the
-     * Sony framing is applied afterwards, and a refusal has to name what was typed.
+     * Every packet of a run, checked before any is sent: `seq` runs can be transactions
+     * (an operator-`05` Start, then the change), and sending an allowed prefix would leave
+     * one half done. Judged on the payloads, as [send] does.
      */
     private fun admittedAll(
         uuid: String?,
@@ -319,21 +282,9 @@ class Probes(
     }
 
     /**
-     * True if this run should STOP because it is a dry run.
-     *
-     * ⚠ **DRY RUN IS THE DEFAULT AND `--apply` IS WHAT SENDS.** A forgotten flag has to be
-     * the safe outcome, not the destructive one. The probe's
-     * job is to send hand-typed bytes at speed, so the thing it must not do is send a frame
-     * nobody meant.
-     *
-     * **Reads are exempt, and that is not a loophole.** The rule is about MUTATION, and a
-     * read mutates nothing — gating reads would make this tool useless for the job it exists
-     * to do. [Frames.reads] decides, and it answers false for anything it cannot place, so
-     * "I am not sure" spends a flag rather than a device.
-     *
-     * **All-or-nothing across a run**, matching [admittedAll]: a `seq` may be a
-     * transaction, so sending its read-shaped prefix and stopping at the first write would
-     * leave the device half way through one.
+     * Whether this run stops as a dry run. Dry run is the default; `--apply` sends, so a
+     * forgotten flag is the safe outcome. Reads are exempt ([Frames.reads] answers false
+     * for anything it cannot place). All or nothing across a run, as [admittedAll].
      */
     private fun dryRun(
         uuid: String?,
@@ -353,10 +304,7 @@ class Probes(
     }
 
     /**
-     * Walk a protocol's read surface and print only what answered.
-     *
-     * Prints the silent count rather than each silent packet: a sweep is mostly
-     * silence, and 300 lines of "nothing" buries the dozen that matter.
+     * Walks a protocol's read surface and prints only what answered, plus a count of the silent.
      */
     private fun sweep(adapter: android.bluetooth.BluetoothAdapter, intent: Intent) {
         val mac = intent.getStringExtra("mac")
@@ -416,11 +364,8 @@ class Probes(
     }
 
     /**
-     * Send an explicit list of packets down one socket, in order.
-     *
-     * This is the write tool. A Bose edit is a transaction — an operator-`05`
-     * Start, then the change — so it cannot be expressed one-packet-per-socket,
-     * which is what [send] does. Comma-separated hex:
+     * Sends a list of packets down one socket, in order: the write tool, for transactions
+     * (a Bose Start then the change) that [send]'s one packet per socket cannot do.
      *
      * ```
      * --es packets 1f010500,1f0602270200...,01050100
@@ -435,14 +380,11 @@ class Probes(
             return
         }
         val raw = spec.split(",").filter { it.isNotBlank() }.map { Hex.parse(it.trim()) }
-        // ⚠ Sony needs a SESSION, not a packet. Its PARAM reads answer only inside one
-        // where the device's DATA frames are acknowledged; one-shot `send` gets the
-        // ACK and nothing else, which reads exactly like "this command returns no
-        // data". `--ez sony true` frames each payload and acks what comes back.
+        // Sony needs a session: its PARAM reads answer only when its DATA frames are acked.
+        // `--ez sony true` frames each payload and acks what comes back.
         val sony = intent.getBooleanExtra("sony", false)
-        // Table 2 — see the note on the frame type below. Read-only ops only, for now.
-        // The adb boundary stays a boolean extra; it becomes a [SonyTable] here and
-        // is a type from this line on.
+        // Table 2 (see the frame-type note below); read-only ops for now. The adb boolean
+        // becomes a [SonyTable] here.
         val sonyType =
             if (intent.getBooleanExtra("table2", false)) {
                 SonyFrame.TYPE_DATA_MDR_NO2
@@ -455,13 +397,8 @@ class Probes(
                 { emptyList() }
             } else {
                 { got ->
-                    // Acknowledge only what the device SENT as data; acking its acks
-                    // would have us talking to ourselves.
-                    //
-                    // ⚠ **EVERY data frame, not just the last** — the device asks for
-                    // one per frame. This does NOT fix the one-behind transcript at
-                    // the top of #1107: the run below was re-measured with this in
-                    // place and still ran one behind. See `Probe.exchangeAll`.
+                    // Ack every DATA frame the device sent (not its acks): it expects one per
+                    // frame.
                     SonyFrame
                         .decodeAll(got)
                         .filter { it.type == sonyType }
@@ -476,28 +413,16 @@ class Probes(
             }
         val how = if (sony) " (sony framed, acked)" else ""
         emit("seq: ${raw.size} packets on one socket to $mac$how")
-        // ⚠ **`seq` reached the device with NO hazard check at first.** #1038
-        // wired the guard into `send` only, so the repo's most dangerous subcommand —
-        // the write tool — was the one without it: `04 07 02 00` CLEAR_DEVICE_LIST went
-        // straight out. The shell guard that existed then judged frame SHAPE, not
-        // hazard, so it allowed all three destructive frames; it has since been deleted.
+        // Checked like `send`: `seq` is the write tool.
         val admittedRaw = admittedAll(uuid, raw, table, intent, protocolOf(adapter, mac)) ?: return
         if (dryRun(uuid, raw, table, intent)) return
         val packets =
             if (sony) {
-                // ⚠ **The frame TYPE selects which command table the bytes mean**, and
-                // the two overlap completely in the ranges that matter. `0c` DATA_MDR is
-                // table1, `0e` DATA_MDR_NO2 is table2. In table1 `40`–`49` is **VPT**;
-                // in table2 the identical bytes are **VOICE_GUIDANCE**. So `48` is a
-                // sound-field write on one and a voice-prompt write on the other, and
-                // nothing in the payload distinguishes them.
-                //
-                // Default stays `0c`, because that is what every frame this repo has
-                // driven used and what the XM4 answers device info on.
-                //
-                // The hazard was judged on each PAYLOAD; this arm re-frames those
-                // same payloads, so the envelope cannot smuggle different bytes past
-                // the check. The raw arm sends exactly what was admitted.
+                // The frame type selects the command table: `0c` DATA_MDR is table 1, `0e`
+                // DATA_MDR_NO2 table 2, and the ranges overlap (`48` is VPT on one, voice guidance
+                // on
+                // the other). Default `0c`, which every tested frame used. These are the payloads
+                // the check judged.
                 raw.mapIndexed { n, p -> SonyFrame.encode(sonyType, (n % 2).toByte(), p) }
             } else {
                 admittedRaw
@@ -524,7 +449,7 @@ class Probes(
         if (err != null) emit("✗ seq failed — $err") else emit("done")
     }
 
-    /** What is advertising right now, and under which address. */
+    /** What is advertising now, and under which address. */
     private fun scan(adapter: android.bluetooth.BluetoothAdapter, intent: Intent?) {
         val ms = intent?.getIntExtra("ms", 8000)?.toLong() ?: 8000L
         emit("scanning ${ms}ms…")
@@ -535,12 +460,8 @@ class Probes(
     }
 
     /**
-     * The real stack, end to end: resolve a bonded device to a driver, open its
-     * channel, read the mode, and optionally set one.
-     *
-     * This is what #785 is built out of — the probe ops above are the instrument
-     * that found the bytes, and this is the first thing that uses them the way the
-     * app will.
+     * The real stack end to end: resolve a bonded device to a driver, open its channel,
+     * read the mode, optionally set one.
      *
      * ```
      * --es op anc --es device "JBL"            read
@@ -573,13 +494,7 @@ class Probes(
         }
     }
 
-    /**
-     * Resolve `--es device` to an open session and hand it to [body].
-     *
-     * Extracted the moment a second op needed it. The connect half is identical for
-     * every driver — what differs is only which of the driver's questions get asked,
-     * which is [body].
-     */
+    /** Resolves `--es device` to an open session and passes it to [body]. */
     private fun withSession(
         adapter: android.bluetooth.BluetoothAdapter,
         intent: Intent,
@@ -612,9 +527,7 @@ class Probes(
         emit("${bonded.name} ${bonded.address}")
 
         val session =
-            // ⚠ **Named, not trailing.** `onNote` stopped being the last parameter when
-            // `onNoControl` was added, and a trailing lambda silently rebound to the new
-            // one — the compiler caught it here only because the body used `it`.
+            // Named, not trailing: a trailing lambda would bind to the last parameter.
             Control.connect(
                 context,
                 adapter,
@@ -633,7 +546,7 @@ class Probes(
         }
     }
 
-    /** One line per outcome, so a write's evidence is never left implicit. */
+    /** One line per outcome, so a write's evidence is always printed. */
     private fun report(c: Confirmation<Any>) =
         when (c) {
             is Confirmation.Confirmed -> emit("  ✓ confirmed by read-back")
@@ -642,12 +555,8 @@ class Probes(
         }
 
     /**
-     * Everything decoded that is not ANC: EQ, multipoint, auto-off, the Action button.
-     *
-     * **This op is how those drivers get proven.** They were written
-     * from a capture and replayed in tests; until something sends them to a headphone
-     * they are a hypothesis with good spelling. Read first — with no write argument
-     * this only asks questions.
+     * Everything decoded beyond ANC, to test drivers on real hardware. Reads only unless a
+     * write argument is given.
      *
      * ```
      * --es op settings --es device "XM4"                     read everything
@@ -721,8 +630,7 @@ class Probes(
                 }
 
                 levels.any { it !in SonyEq.RANGE } -> {
-                    // The bound is ours, from the app's axis — say so, rather than
-                    // letting a refusal here read as the device's answer.
+                    // The bound is the app's axis, not the device's; say so.
                     emit("  ✗ outside the vendor app's own scale ${SonyEq.RANGE}; not sent")
                 }
 
@@ -746,9 +654,7 @@ class Probes(
             emit("  → multipoint $arg")
             report(d.setMultipoint(t, on))
         }
-        // The three whose reads were confirmed and whose writes had not
-        // been driven when this was written. Each is reversible and each is the
-        // owner's setting — put back what was there.
+        // Reversible owner settings; put back what was there.
         val switches =
             listOf(
                 "dsee" to SonyDsee,
@@ -763,8 +669,7 @@ class Probes(
                 report(d.setSwitch(t, switch, on))
             }
         }
-        // ⚠ Ambient mode only — see setFocusOnVoice. In ANC this reports the value that
-        // is really there rather than sending a frame the device will drop.
+        // Ambient mode only (see setFocusOnVoice); in ANC this reports the current value.
         intent.getStringExtra("voice")?.let { arg ->
             val on = onOff(arg) ?: return@let emit("  ✗ voice wants on|off, not '$arg'")
             emit("  → focus on voice $arg")
@@ -786,14 +691,13 @@ class Probes(
                 emit("  ✗ '$arg' is not one of ${SonyButton.Action.entries}")
                 return@let
             }
-            // ⚠ **This asks the DEVICE, which then asks the OWNER.** The probe answers
-            // for them, which is only defensible here: a terminal command is somebody
-            // deliberately driving their own headphones. The card must not — see #965.
+            // The device asks the owner; the probe answers for them, acceptable only because
+            // someone is deliberately driving their own headphones from a terminal.
             emit("  → $action (subscribing to alerts first)")
             when (d.beginButtonWrite(t, action)) {
                 ButtonWrite.Asks -> {
                     emit("  ← the device asks about disconnecting; answering yes")
-                    // ⚠ This kills the link on purpose. The read below reopens.
+                    // This drops the link on purpose; the read below reopens.
                     d.answerButtonAlert(t, true)
                 }
 
@@ -824,8 +728,7 @@ class Probes(
             }
             val want = BoseBands(bass = n[0], mid = n[1], treble = n[2])
             if (n.any { it !in BoseEq.RANGE }) {
-                // ⚠ The range itself is inferred, so refusing here is a guess about a
-                // guess. Say so rather than pretending the device rejected it.
+                // The range is inferred, so say this is our limit, not the device's.
                 emit("  ✗ $want is outside the INFERRED range ${BoseEq.RANGE}; not sent")
                 return@let
             }
@@ -856,7 +759,7 @@ class Probes(
             else -> null
         }
 
-    /** Every GATT service and characteristic a device offers, with its properties. */
+    /** Every GATT service and characteristic a device offers, with properties. */
     private fun gattmap(adapter: android.bluetooth.BluetoothAdapter, intent: Intent) {
         val name =
             intent.getStringExtra("name") ?: run {
@@ -881,18 +784,15 @@ class Probes(
     }
 
     /**
-     * The GATT counterpart of [seq]: one LE connection, several writes, in order.
-     *
-     * Defaults to the BES command service, since that is the one channel found this
-     * way so far; `--es service/write/notify` override it for the next device.
+     * The GATT counterpart of [seq]: one LE connection, several writes, in order. Defaults
+     * to the BES command service; `--es service/write/notify` override.
      *
      * ```
      * --es name "JBL TOUR" --es packets aa910111
      * ```
      *
-     * ⚠ Prefer `--es name` over `--es mac`. The address these devices advertise
-     * rotates, so a literal one goes stale — and connecting to a stale address fails
-     * slowly and misleadingly rather than saying "no such device".
+     * Prefer `--es name` to `--es mac`: the address rotates, and a stale one fails slowly
+     * and misleadingly.
      */
     private fun gatt(adapter: android.bluetooth.BluetoothAdapter, intent: Intent) {
         val spec = intent.getStringExtra("packets")
@@ -905,10 +805,8 @@ class Probes(
         val device =
             if (name != null) {
                 emit("resolving '$name' by LE scan…")
-                // 25 s, not 10: these devices advertise in bursts and rotate address
-                // between them, and a window that misses one reports "not advertising"
-                // — indistinguishable from "not there". The scan stops on the first
-                // match, so a generous window costs nothing when the device is present.
+                // 25 s: these devices advertise in bursts and rotate address between them. The
+                // scan stops on the first match, so a long window costs nothing when present.
                 val seen = Scan.find(adapter, name, intent.getIntExtra("scan", 25000).toLong())
                 if (seen?.device == null) {
                     emit("✗ nothing advertising anything containing '$name'")
@@ -926,10 +824,8 @@ class Probes(
 
         emit("gatt: ${packets.size} writes to ${device.address}")
         emit("  service $service")
-        // ⚠ **THIS is the path `aa 95` is typed on.** The JBL is driven over GATT, the
-        // BES factory reset lives there, and this subcommand once had no hazard check at all
-        // — the one place the repo's loudest standing rule applies.
-        // A null uuid falls through to the BES rules, which is what catches it.
+        // Checked here: the JBL is driven over GATT, where `aa 95` (factory reset) would be
+        // typed. A null uuid falls to the BES rules.
         val admittedPackets =
             admittedAll(null, packets, SonyTable.TABLE_1, intent = intent) ?: return
         if (dryRun(null, packets, SonyTable.TABLE_1, intent = intent)) return
@@ -944,9 +840,9 @@ class Probes(
                 admittedPackets,
                 intent.getIntExtra("per", 1500).toLong(),
                 intent.getIntExtra("quiet", 500).toLong(),
-                // Direct by default — see Gatt.exchange: an accept-list connect cannot
-                // catch a rotating address. `--ez auto true` for a device whose address
-                // is fixed and which may not be advertising yet.
+                // Direct by default (see Gatt.exchange): an accept-list connect cannot catch a
+                // rotating address. `--ez auto true` for a fixed address that may not be
+                // advertising.
                 intent.getBooleanExtra("auto", false),
                 intent.getIntExtra("connect", 20000).toLong(),
             ) { r ->

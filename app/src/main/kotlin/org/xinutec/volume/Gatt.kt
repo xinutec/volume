@@ -8,21 +8,14 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * The BLE half of the probe.
+ * The BLE half of the probe. A vendor control channel need not be RFCOMM: the JBL Tour
+ * One M2's is GATT, and its RFCOMM sockets are silent or speak something else. When a
+ * controllable device has no RFCOMM channel that talks, look at LE.
  *
- * ⚠ **A vendor control channel need not be RFCOMM.** The JBL Tour One M2's is
- * GATT, and every RFCOMM socket on it — SPP, Fast Pair, three shared UUIDs — is
- * either silent or answering something else. An hour went into "why does SPP not
- * answer" before a snoop capture showed the app had never opened a socket at all.
- * So: when a device is known to be controllable and no RFCOMM channel talks, look
- * at LE before looking for a handshake.
- *
- * Deliberately blocking, like [Probe]. The callbacks arrive on a binder thread, the
- * probe runs on its own thread, and a latch per step keeps the calling code a
- * readable sequence instead of a state machine.
+ * Blocking, like [Probe]: a latch per step keeps the calling code sequential.
  */
 object Gatt {
-    /** Whether a write got as far as the peer, and what came back after it. */
+    /** Whether a write reached the peer, and what came back after it. */
     data class Result(
         val sent: ByteArray,
         val received: ByteArray,
@@ -42,14 +35,8 @@ object Gatt {
     }
 
     /**
-     * Connect and report every service, characteristic and property.
-     *
-     * The alternative is guessing which of a chip vendor's several published UUID
-     * pairs a given device actually implements, which is how an hour goes missing.
-     * Properties matter as much as UUIDs: a characteristic with no NOTIFY cannot be
-     * a reply path however plausible its name.
-     *
-     * No service is opened and nothing is written, so this is safe against anything.
+     * Connects and reports every service, characteristic and property (a characteristic
+     * without NOTIFY cannot carry replies). Opens and writes nothing.
      */
     fun map(
         context: Context,
@@ -85,20 +72,13 @@ object Gatt {
         ).joinToString(" ")
 
     /**
-     * Connect [device] over LE, subscribe to [notify], and write each of [packets]
-     * to [write], reporting what was notified after each.
+     * Connects [device] over LE, subscribes to [notify], writes each of [packets] to
+     * [write], and reports what was notified after each. Uses [GattTransport], so probe and
+     * app sessions apply the same checks.
      *
-     * The connection and every write go through [GattTransport] — the same checks the
-     * app's sessions make, so a probe and a session cannot disagree about what a refused
-     * or unacknowledged write looks like.
-     *
-     * ⚠ [device] should come from [Scan], not from `getRemoteDevice(mac)`: it is reached
-     * at an **LE** address, which is neither its BR/EDR one nor stable. [autoConnect] is
-     * for a device whose address is fixed — see [GattTransport.connect].
-     *
-     * Replies cannot be attributed to writes with certainty — the device also notifies
-     * unprompted (battery every ten seconds on the JBL), so a quiet window after a write
-     * is a heuristic, exactly as in [Probe.exchangeAll].
+     * [device] should come from [Scan]: the LE address is neither the BR/EDR one nor
+     * stable. [autoConnect] is for fixed addresses ([GattTransport.connect]). Replies cannot
+     * be tied to writes with certainty (the JBL also reports battery every ten seconds).
      */
     fun exchange(
         context: Context,

@@ -1,10 +1,8 @@
 package org.xinutec.volume.protocol
 
 /**
- * BES settings both JBL models answer with the same frames.
- *
- * Writes are `set*` and say what the device then holds. Which reply is evidence —
- * the reply itself, or a re-read after an ack — is the implementing driver's to know.
+ * BES settings both JBL models answer with the same frames. `set*` returns what the
+ * device then holds; which reply is evidence is the driver's to know.
  */
 interface JblSharedSettings {
     fun readAutoOff(t: Transport): TimedOff?

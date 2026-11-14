@@ -19,27 +19,19 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Tag for the Mac link: what was asked, what refused, and why the card went blank.
- *
- * `adb logcat -s VolumeThoth`. Separate from [LIVE] because the two answer different
- * questions and the Bluetooth one is noisy.
+ * Log tag for the Mac link: requests, refusals, and why the card went blank.
+ * `adb logcat -s VolumeThoth`.
  */
 internal const val THOTH = "VolumeThoth"
 
 /**
  * The Mac's audio, kept in step with the screen.
  *
- * ⚠ **Its own thread, NOT [Sessions.work].** That executor is single-threaded on
- * purpose — two Bluetooth connects at once contend for the radio — and the JBL's LE
- * scan can hold it for twenty-five seconds. A poll queued behind that would leave the
- * Mac card frozen for the length of a headphone connect, and a headphone connect
- * queued behind a stalled HTTP read would be worse. They share nothing, so they queue
- * separately.
+ * Its own thread, not [Sessions.work]: that executor is single-threaded for the radio,
+ * and one LE scan can hold it for 25 seconds.
  *
- * The shape is the web client's, because the server was designed around it: state is
- * DERIVED live from the hardware on every read, so anything changed elsewhere — the
- * Mac's own settings, a browser, another phone — exists only until re-read. Hence a
- * poll; hence a poll that runs only while nothing is being dragged.
+ * The server derives state from the hardware on every read, so changes made elsewhere
+ * only show when re-read; hence a poll, paused while something is being dragged.
  */
 class ThothController(
     context: Context,
@@ -49,7 +41,7 @@ class ThothController(
     private val work = Executors.newSingleThreadScheduledExecutor()
     private val client = ThothClient(ThothHttp { host })
 
-    /** Where to look. Persisted, because a LAN address outlives an install. */
+    /** Where to look. Persisted across launches. */
     @Volatile
     var host: String = prefs.getString("host", null) ?: THOTH_DEFAULT_HOST
         private set
@@ -58,9 +50,8 @@ class ThothController(
     private var poller: ScheduledFuture<*>? = null
     private var ticks = 0L
 
-    // Coalescing. One pending patch and one pending level per cabinet, flushed at
-    // most every FLUSH_MS — a drag is a change per frame and must not be a request
-    // per frame. Touched only on `work`.
+    // Coalescing: one pending patch and one pending level per cabinet, flushed at most
+    // every FLUSH_MS, so a drag is not a request per frame. Touched only on `work`.
     private var pending = PairPatch()
     private val pendingCabinets = mutableMapOf<String, Double>()
     private var flushDue = false
@@ -68,13 +59,8 @@ class ThothController(
     private var lastActivity = 0L
 
     /**
-     * Follow the Mac while the screen is up.
-     *
-     * ⚠ The first emit is queued onto `work`, not run here. [start] is called from
-     * `onStart` — the UI thread — and everything below `screen` is otherwise touched
-     * only by the poll and the flush, both of which run on this executor. Emitting
-     * inline would be the one write from a second thread, which is exactly the kind of
-     * race that shows up as a card that is occasionally a poll behind.
+     * Follows the Mac while the screen is up. The first emit is queued on `work`, not run
+     * here on the UI thread: `screen` is otherwise only touched from `work`.
      */
     fun start() {
         if (poller != null) return
@@ -82,19 +68,13 @@ class ThothController(
         poller = work.scheduleWithFixedDelay(::tick, 0, POLL_MS, TimeUnit.MILLISECONDS)
     }
 
-    /**
-     * Off screen: stop asking.
-     *
-     * Nothing to release — HTTP holds no link between requests — so unlike the
-     * headphones this is purely about not waking the radio for a card nobody is
-     * looking at.
-     */
+    /** Off screen: stops polling. HTTP holds no link, so nothing to release. */
     fun stop() {
         poller?.cancel(false)
         poller = null
     }
 
-    /** Point the card somewhere else, and look there now. */
+    /** Points the card elsewhere and polls there now. */
     fun setHost(next: String) {
         val cleaned = next.trim().ifEmpty { THOTH_DEFAULT_HOST }
         host = cleaned
@@ -109,12 +89,9 @@ class ThothController(
     // ---- reading -----------------------------------------------------------
 
     /**
-     * One poll.
-     *
-     * ⚠ **Skipped entirely while an edit is in flight or just finished.** The server
-     * derives its answer from the hardware, so a poll that overlaps a drag returns
-     * the level from before the last write and drags the thumb backwards. The web
-     * client learned this first; the quiet window is the same 2.5 s.
+     * One poll, skipped while an edit is pending, in flight, or under 2.5 s old: an
+     * overlapping poll returns the level from before the last write and pulls the thumb
+     * back.
      */
     private fun tick() {
         if (!idle()) return
@@ -122,13 +99,9 @@ class ThothController(
         try {
             val pair = client.pair()
             val cabinets = client.cabinets()
-            // Read every tick: the pin re-asserting, System Settings, or a
-            // Bluetooth mic connecting all change this behind our back, and the pin
-            // putting the default back is exactly what somebody would want to see.
+            // Read every tick: the pin, System Settings or a Bluetooth mic can change it.
             val input = client.input()
-            // The output device list is the one thing here that essentially never
-            // moves — a speaker has to be switched on or unpaired — so it is read a
-            // quarter as often as the levels it is a picker for.
+            // Outputs rarely change, so they are read a quarter as often.
             val outputs =
                 if (n % DEVICES_EVERY == 0L || screen.outputs.isEmpty()) {
                     client.devices().speakers()
@@ -191,11 +164,9 @@ class ThothController(
         try {
             if (!patch.empty) {
                 val next = client.setPair(patch)
-                // The reply is adopted for a STRUCTURAL change and dropped for a
-                // level one. Picking a speaker or flipping stereo wants to show at
-                // once, and nothing is being dragged; a volume reply landing
-                // mid-drag would re-seed the thumb from a value two frames old.
-                // Levels are re-read by the poll once the drag settles.
+                // Adopt the reply for a structural change (speaker, stereo), which should show at
+                // once; drop it for a level, where it would reset a drag in progress. The poll
+                // re-reads levels after the drag.
                 if (patch.left != null || patch.right != null || patch.stereo != null) {
                     emit(screen.copy(pair = next, refusal = null))
                 } else if (screen.refusal != null) {
@@ -204,7 +175,7 @@ class ThothController(
             }
             for ((cabinet, volume) in cabinets) client.setCabinet(cabinet, volume)
         } catch (e: ThothRefused) {
-            // The server was reached and said no, in words meant to be read.
+            // Reached, and refused with a reason meant to be shown.
             Log.i(THOTH, "refused: ${e.status} ${e.reason}")
             emit(screen.copy(refusal = e.reason))
         } catch (e: Exception) {
@@ -217,11 +188,8 @@ class ThothController(
     }
 
     /**
-     * Re-lock the two speakers' clocks. Immediate — there is nothing to coalesce.
-     *
-     * ⚠ A failure is put on the CARD, not only in the log. The button's whole job is
-     * to fix drift nobody can hear until they listen for it, so a press that silently
-     * did nothing is indistinguishable from a press that worked.
+     * Re-locks the two speakers' clocks. Immediate. A failure goes on the card: drift is
+     * hard to hear, so a silent failure would look like success.
      */
     fun recalibrate() =
         work.execute {
@@ -235,11 +203,8 @@ class ThothController(
         }
 
     /**
-     * Choose the default input.
-     *
-     * ⚠ Which call this makes is [pickIs]'s decision, not this method's: a
-     * plain switch while a pin is standing is undone by the server's own guard within
-     * a second or two, so the pick has to MOVE the pin instead.
+     * Chooses the default input. [pickIs] decides which call: with a pin set, a plain
+     * switch is undone by the server, so the pin is moved instead.
      */
     fun chooseInput(uid: String) =
         write { input ->
@@ -249,7 +214,7 @@ class ThothController(
             }
         }
 
-    /** Pin the live default, or clear the pin. */
+    /** Pins the live default, or clears the pin. */
     fun pinInput(on: Boolean) =
         write { input -> client.setInputPin(if (on) input.current else null) }
 
@@ -268,14 +233,14 @@ class ThothController(
 
     // ---- plumbing ----------------------------------------------------------
 
-    /** No edit pending, none in flight, and none just finished. */
+    /** No edit pending, in flight, or just finished. */
     private fun idle(): Boolean =
         pending.empty &&
             pendingCabinets.isEmpty() &&
             !inFlight &&
             System.currentTimeMillis() - lastActivity >= QUIET_MS
 
-    /** A refusal or an unreadable body means the Mac answered, which is not "away". */
+    /** A refusal or an unreadable body means the Mac answered, so not "away". */
     private fun pollFailed(e: Exception, reached: Boolean) {
         Log.i(THOTH, "poll $host: ${e.javaClass.simpleName}: ${e.message}")
         emit(screen.afterFailedPoll(reached))

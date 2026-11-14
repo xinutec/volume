@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Drive the JBL vendor app through its own rows, for a protocol capture.
-
-Everything general lives in `vendor_drive`, including the four faults this way of
-driving exists to prevent — read that docstring before changing anything here. What
-is JBL in this file is the package name, the sub-screen list and the groups.
+"""Drive the JBL vendor app through its own rows, for a protocol capture. The general
+machinery and its checks are in `vendor_drive`; this file has the package, the
+sub-screens and the groups.
 
 Usage:
     scripts/drive_jbl.py --list
@@ -64,29 +62,14 @@ def group_voiceaware(d: Driver) -> None:
 
 
 def group_vaware_level(d: Driver) -> None:
-    """⚠ The ablation for VoiceAware's unexplained `02` — is it the LEVEL?
+    """Whether VoiceAware's `02` byte is the level.
 
-    `aa 98 03 00 02 <on>` has a byte nobody has varied, because the Low/Mid/High
-    picker was never touched.
+        `aa 98 03 00 02 <on>`: at rest the getter answers `aa 98 03 02 02 00` with Mid shown,
+        so if byte 4 is the level, Low and High give `01` and `03`. VoiceAware is a gradient
+        bar, not tiles, so each level is picked and the switch cycled: either the pick writes
+        or the cycle carries the level.
 
-    ⚠ **This used to cite Spatial Sound's "the mode buttons send NOTHING on their own"
-    as settled, and build on it.** That claim came from a run whose taps missed (see
-    [tile_for]); on the tile, a Spatial Sound pick both selects the mode and switches
-    the feature on. So the reasoning that a level "has to be picked and then the switch
-    flipped" rested on nothing.
-
-    ⚠ **It does not follow that VoiceAware behaves the same way**, and assuming it does
-    would repeat the original mistake in the other direction — this is a gradient bar
-    with three labels under it, not three tiles. So each level is picked AND the switch
-    cycled: if the pick writes, that frame stands on its own; if it does not, the cycle
-    still carries the level. Dropping the cycle would have been an over-correction that
-    could come back with nothing at all.
-
-    The read already puts a number on the guess: at rest the getter answers
-    `aa 98 01 01` → `aa 98 03 02 02 00` with the render showing Mid, so byte 4 is `02`
-    at Mid. If it is the level, Low and High make it `01` and `03`.
-
-    Found at Mid with the switch OFF, and Mid is picked last.
+        Found at Mid with the switch off; Mid is picked last.
     """
     say("--- VoiceAware LEVEL: pick, then cycle so a write carries it ---")
     d.note("VoiceAware")
@@ -100,24 +83,12 @@ def group_vaware_level(d: Driver) -> None:
 
 
 def group_spatial_mode(d: Driver) -> None:
-    """⚠ The ablation this file's docs asked for and nobody had run.
+    """Spatial Sound's mode byte: each pick on its tile is a write.
 
-    `docs/protocols.md`: "tapping Movie and *then* toggling would show a mode byte
-    other than `01`, and that has not been done." This is that, and it also settles a
-    second question — whether the mode buttons reach the DEVICE at all, or are purely
-    app-side until something commits them.
+        Picking a mode (on the tile, [tile_for]) selects it and switches the feature on, so
+        three picks give three frames differing in the mode byte; no cycle needed.
 
-    ⚠ **REWRITTEN 2026-08-17 — the premise above is wrong, and so was the run.** The
-    old version tapped the mode LABEL, which is inert (see [tile_for]), so it never
-    selected anything; the capture it produced was empty of mode traffic and that
-    emptiness became the "modes send nothing on their own" claim in `docs/protocols.md`.
-
-    On the tile, picking a mode is itself a write: tapping Movie with Spatial Sound OFF
-    selected Movie **and turned the switch ON**, confirmed by render. So the mode does
-    not need a toggle to carry it and there is no need to cycle at all — each pick is
-    one labelled write, and three picks give three frames differing in the mode byte.
-
-    Found on Music with the switch OFF, and that is what the restore returns to.
+        Found on Music with the switch off, which the restore returns to.
     """
     say("--- Spatial Sound MODE: three picks, each its own write ---")
     d.note("Spatial Sound")
@@ -134,29 +105,13 @@ def group_spatial_mode(d: Driver) -> None:
 
 
 def group_smartav(d: Driver) -> None:
-    """⚠ Smart Audio & Video's payload is LOCATED, not decoded.
+    """Smart Audio & Video's payload byte (`e6` off, `96` on in
+        `aa 81 08 00 01 35 00 <v> 00 ff ff`).
 
-    `aa 81 08 00 01 35 00 <v> 00 ff ff` moves one byte: `e6` off, `96` on. That is
-    not a boolean, and 230/150 looked like milliseconds of latency — written down as
-    a guess. Two named modes sit on this row, so if the byte is latency it should
-    take a third and fourth value here rather than flipping between two.
-
-    ⚠ **This group used to pick the two modes and stop**, and it picked the LABEL,
-    which sends nothing at all (see [tile_for]) — so the capture window would have been
-    empty and the emptiness would have read as a finding about the protocol. The picks
-    go to the tile now, and the switch is cycled after each one: whether a pick writes
-    on its own is exactly what is unknown here, and the cycle means the run returns
-    something either way.
-
-    ⚠ **Which mode is live is NOT in the accessibility tree.** Both labels come back
-    `selected="false" checkable="false"` — the selection is drawn in colour only. It
-    was read off a screenshot: Audio Mode, switch ON. So the restore target here is a
-    constant rather than something the driver can check, and that is why Audio Mode is
-    picked last instead of first.
-
-    The read gives the resting value: `aa 82 00` → `aa 83 08 00 01 35 00 96 00 ff ff`,
-    so `96` is Audio Mode with the switch ON. If the byte is the MODE, Video Mode makes
-    it something else; if it is latency, `e6`/`96` should not be the only two values.
+        Each mode is picked on its tile, then the switch cycled, since whether a pick writes
+        by itself is unknown. The selected mode is not in the accessibility tree (both labels
+        `selected="false"`), so the restore target is a constant: Audio Mode, picked last.
+        At rest `aa 82 00` -> `aa 83 08 00 01 35 00 96 00 ff ff` (Audio Mode, switch on).
     """
     say("--- Smart Audio & Video: Video Mode, restoring Audio Mode ---")
     d.note("Smart Audio & Video")
@@ -169,27 +124,22 @@ def group_smartav(d: Driver) -> None:
             if not d.cycle("Smart Audio & Video"):
                 return
     finally:
-        # ⚠ **The mode is restored however this exits.** Bailing out on a failed cycle
-        # used to skip the restoring pick, so a run that stopped to avoid doing harm
-        # left the headphones on Video Mode — and, the selection being invisible to the
-        # tree, `unrestored` could not see it either. The switch was reported; the mode
-        # was silent. A picked mode is cheap to re-assert and the only way back.
+                # The mode is restored however this exits: the selection is invisible to
+                # `unrestored`, so this is the only way back.
         d.pick("Audio Mode")
 
 
 def group_leaudio(d: Driver) -> None:
-    """⚠ Re-negotiates the link, so it runs last of the toggles."""
+    """Renegotiates the link, so it runs last of the toggles."""
     say("--- LE Audio (found OFF) — connection-disturbing ---")
     d.cycle("LE Audio")
 
 
 def group_maxvol(d: Driver) -> None:
-    """⚠ Hearing protection, driven ONCE with the user's explicit approval.
+    """Hearing protection, driven once with the user's explicit approval.
 
-    Driven through the app's own switch rather than by composing a write: the set
-    frame for `aa a5` has never been observed, and guessing bytes at the one command
-    that governs how loud these can get is the guess not to make. Off and straight
-    back on, both halves verified by reading the switch.
+        Through the app's own switch, not a composed write: the `aa a5` set frame has never
+        been seen. Off and straight back on, both read back.
     """
     say("--- Max Volume Limiter (found ON) — ⚠ approved once, restored immediately ---")
     if not d.cycle("Max Volume Limiter"):
@@ -216,8 +166,8 @@ def main() -> int:
         package=VENDOR,
         banner="=== JBL capture begins — every change is undone before the next starts ===",
         description=__doc__ or "",
-        # JBL draws the battery as `70%`.
-        # The JBL list scrolls, and can be left scrolled by earlier work.
+                # JBL shows the battery as `70%`.
+                # The JBL list scrolls and may have been left scrolled.
         landing_scrolls=True,
         ready=r"\d+%",
         default="screens",

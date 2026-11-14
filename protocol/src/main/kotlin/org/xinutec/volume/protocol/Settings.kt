@@ -1,40 +1,30 @@
 package org.xinutec.volume.protocol
 
 /**
- * What one device reported when asked for everything it has: one [Setting] per row
- * on its card.
- *
- * A row is present when the device has the setting and answered for it. Nothing
- * here can be half a row — a preset menu with no current preset, a language list
- * with no switch — because each row carries everything it draws.
+ * What one device reported when asked for its settings: one [Setting] per row on its
+ * card. A row is present when the device has the setting and answered; each row
+ * carries everything it draws.
  */
 class Settings(
     rows: List<Setting>,
     /**
-     * Whether this device was actually ASKED for settings.
-     *
-     * ⚠ **Empty because nobody asked and empty because nothing answered are different
-     * facts.** One sentence for both told the owner of a JBL with six decoded settings
-     * that nothing was decoded for it, when every read had failed on a stale link. The
-     * same shape as [NoMode], one layer up.
+     * Whether the device was asked at all: "nobody asked" and "nothing answered" get
+     * different sentences.
      */
     val attempted: Boolean,
 ) {
-    /** In card order, whatever order the device's reads produced them in. */
+    /** In card order, whatever order the reads produced them in. */
     val rows: List<Setting> = rows.sortedBy { it.kind }
 
     init {
         require(rows.map { it.kind }.toSet().size == rows.size) { "a row appears twice: $rows" }
     }
 
-    /**
-     * Whether there is anything to draw. ⚠ Actions are not readings: a card holding only
-     * a power-off button or a rename has no settings section to put them in.
-     */
+    /** Whether there is anything to draw. Actions (power off, rename) are not readings. */
     val any: Boolean
         get() = rows.any { it.reading }
 
-    /** The row of type [R], when the device has it. */
+    /** The row of type [R], if the device has it. */
     inline fun <reified R : Setting> get(): R? = rows.firstNotNullOfOrNull { it as? R }
 
     override fun equals(other: Any?): Boolean =
@@ -50,11 +40,7 @@ class Settings(
     }
 }
 
-/**
- * Which row a [Setting] is, in the order the card draws them.
- *
- * ⚠ Declaration order IS the card's order, so moving an entry moves the row.
- */
+/** Which row a [Setting] is. Declaration order is the card's order. */
 enum class SettingKind {
     PRESET_EQ,
     TONE,
@@ -102,45 +88,35 @@ enum class SettingKind {
     BUTTON,
 }
 
-/**
- * Why a setting is shown without a control.
- *
- * ⚠ **Two facts, and the screen once asserted the stronger one for both.** The note
- * under multipoint and the CUSTOM button read *"this pair will not let anything change
- * it — not even its own app"*. True of multipoint, measured; false of the button,
- * which Sony's app changes freely and only this repo could not (#965).
- */
+/** Why a setting is shown without a control. The two reasons get different sentences. */
 enum class RefusalReason {
-    /** The device refuses everyone, its own app included. Multipoint, measured. */
+    /** The device refuses everyone, its own app included (multipoint). */
     DEVICE,
 
-    /** ⚠ Only us. The vendor app succeeds with the identical bytes — see #965. */
+    /**
+     * Only this app is refused; the vendor app succeeds with the same bytes. No row uses
+     * it now that the CUSTOM button write works.
+     */
     THIS_APP,
 }
 
 /**
- * Whether a row's value can be changed from here, for the rows where that differs by
- * device or by the device's state.
- *
- * ⚠ **Presence means "this device has it", not "we can change it".** The XM4 answers
- * `d6 d2` and `f6 06` and then ignores the matching writes, while the QC45 accepts
- * both.
+ * Whether a row's value can be changed from here, where that varies by device or
+ * state. A row's presence means the device has the setting, not that it can be
+ * changed: the XM4 answers `d6 d2` and ignores the matching write.
  */
 sealed interface Writability {
     data object Writable : Writability
 
-    /** The device reports it and nothing in this repo writes it. */
+    /** The device reports it; nothing in this repo writes it. */
     data object NoWriter : Writability
 
-    /**
-     * ⚠ **Rendered as a value, never as a control.** A switch that flips and springs
-     * back is what the XM4's multipoint does in Sony's own app.
-     */
+    /** Rendered as a value, never a control: a switch would flip and spring back. */
     data class Refused(
         val reason: RefusalReason,
     ) : Writability
 
-    /** Writable, but not in the state the device is in now; the row says which state. */
+    /** Writable, but not in the device's current state; the row says which state. */
     data object NotNow : Writability
 }
 
@@ -148,28 +124,23 @@ sealed interface Writability {
 sealed interface Setting {
     val kind: SettingKind
 
-    /** False for an action, which is not something the device reported. */
+    /** False for an action, which the device did not report. */
     val reading: Boolean get() = true
 }
 
 /**
- * Sony's equaliser, and the LIVE PRO 2's preset index: an id, and the levels after it.
- *
- * ⚠ EQ is three different shapes and is deliberately not unified — see [ToneRow] and
- * [CurveEqRow]. A single type would have to invent an id for one of them.
+ * Sony's equaliser, and the LIVE PRO 2's preset index: an id and the levels. EQ comes
+ * in three shapes, kept apart ([ToneRow], [CurveEqRow]).
  */
 data class PresetEqRow(
     val eq: EqSetting,
-    /** The band centres, for the sliders; empty on a device with no levels. */
+    /** Band centres for the sliders; empty on a device with no levels. */
     val bands: List<Int>,
-    /** The preset ids to offer, in the device's order; never another vendor's ids. */
+    /** The preset ids to offer, in the device's order. */
     val presets: List<Int>,
     /**
-     * What to call each id, when the vendor has a table for it.
-     *
-     * ⚠ **Per device, because the ids COLLIDE.** `04` is Rock in the JBL's `aa a2`
-     * table space and User in its `aa 40` preset space. An id with no name here is
-     * shown as its number, never with somebody else's name.
+     * A name for each id, per device: ids collide across tables (`04` is Rock in the
+     * JBL's `aa a2` space and User in its `aa 40` space). Unnamed ids show as numbers.
      */
     val names: Map<Int, String>,
 ) : Setting {
@@ -177,8 +148,7 @@ data class PresetEqRow(
 }
 
 /**
- * The QC45's three signed bands. **No preset on the wire at all**: Bose Music's
- * preset buttons are the app writing three numbers.
+ * The QC45's three signed bands. No preset on the wire: Bose Music's presets are three band writes.
  */
 data class ToneRow(
     val tone: BoseBands,
@@ -186,14 +156,14 @@ data class ToneRow(
     override val kind get() = SettingKind.TONE
 }
 
-/** The JBL's drawn curve, for the reason [EqCurve] gives. */
+/** The JBL's curve; see [EqCurve]. */
 data class CurveEqRow(
     val curve: EqCurve,
 ) : Setting {
     override val kind get() = SettingKind.CURVE_EQ
 }
 
-/** ⚠ The JBL's power-off timer, which is not [AutoOffRow]'s rule — see [TimedOff]. */
+/** The JBL's power-off timer; not [AutoOffRow]'s rule ([TimedOff]). */
 data class IdleTimerRow(
     val timer: TimedOff,
 ) : Setting {
@@ -201,62 +171,50 @@ data class IdleTimerRow(
 }
 
 /**
- * Spatial sound — the switch and the mode it renders for.
- *
- * One value, because the JBL takes both in one frame. **The JLab is the
- * opposite** — `74` and `52` are separate writes — and shares this row because the
- * card is the same two questions; `DeviceController.setSpatial` issues two writes.
+ * Spatial sound: the switch and the mode. One frame on the JBL; two separate writes
+ * on the JLab (`74`, `52`), which `DeviceController.setSpatial` issues.
  */
 data class SpatialRow(
     val value: Spatial,
-    /** ⚠ **The JLab has no Game.** A chip whose write this repo refuses is worse than none. */
+    /** The JLab has no Game. */
     val modes: List<SpatialMode>,
 ) : Setting {
     override val kind get() = SettingKind.SPATIAL
 }
 
-/** VoiceAware — one value for the same reason [SpatialRow] is one. */
+/** VoiceAware: switch and level, one value as [SpatialRow]. */
 data class VoiceAwareRow(
     val value: VoiceAware,
 ) : Setting {
     override val kind get() = SettingKind.VOICE_AWARE
 }
 
-/** Smart Talk — the switch and how long it holds TalkThru after you stop. */
+/** Smart Talk: the switch and how long it holds TalkThru after you stop. */
 data class SmartTalkRow(
     val value: SmartTalk,
 ) : Setting {
     override val kind get() = SettingKind.SMART_TALK
 }
 
-/** Low Volume Dynamic EQ — a plain switch. */
+/** Low Volume Dynamic EQ, a plain switch. */
 data class LowVolumeEqRow(
     val on: Boolean,
 ) : Setting {
     override val kind get() = SettingKind.LOW_VOLUME_EQ
 }
 
-/**
- * Smart Audio & Video — ⚠ **three states, not a switch plus a mode**; [SmartAv] says
- * why.
- */
+/** Smart Audio & Video: three states, not a switch plus a mode ([SmartAv]). */
 data class SmartAvRow(
     val value: SmartAv,
-    /**
-     * The modes this model has. ⚠ A LIVE PRO 2 has two, and a chip whose payload this
-     * repo cannot name would write nothing.
-     */
+    /** The modes this model has (a LIVE PRO 2 has two). */
     val options: List<SmartAv>,
 ) : Setting {
     override val kind get() = SettingKind.SMART_AV
 }
 
 /**
- * Find My Buds, drawn from which buds report themselves in an ear.
- *
- * ⚠ **So the card can REFUSE rather than warn.** The tone is deliberately piercing and
- * the vendor app guards it with a modal; this device answers the question directly, so
- * a bud that says it is worn gets no button.
+ * Find My Buds, with which buds report themselves in an ear: a worn bud gets no
+ * button (the tone is piercing).
  */
 data class FindBudsRow(
     val inEar: InEar,
@@ -264,7 +222,7 @@ data class FindBudsRow(
     override val kind get() = SettingKind.FIND_BUDS
 }
 
-/** Auto Play & Pause — pauses when you take them off. */
+/** Auto Play & Pause: pauses when you take them off. */
 data class AutoPlayRow(
     val on: Boolean,
 ) : Setting {
@@ -278,10 +236,7 @@ data class BalanceRow(
     override val kind get() = SettingKind.BALANCE
 }
 
-/**
- * Personal Sound Amplification — **shown, never written**: it makes things louder.
- * [JblPsap] has the reasoning.
- */
+/** Personal Sound Amplification: shown, never written, since it makes things louder ([JblPsap]). */
 data class PsapRow(
     val on: Boolean,
 ) : Setting {
@@ -289,32 +244,23 @@ data class PsapRow(
 }
 
 /**
- * Voice prompts' switch, and the language they are spoken in.
- *
- * **Writable on Bose, [Writability.NoWriter] on the JBL.** Its neighbouring
- * sub-commands of `aa 93` reach the language, which that vendor pushes as a file over
- * its DFU path, and this repo does no OTA work.
+ * Voice prompts: switch and language. Writable on Bose; [Writability.NoWriter] on the
+ * JBL, whose languages are pushed as files over DFU, which this repo does not do.
  */
 data class VoicePromptsRow(
     val on: Boolean,
     val writability: Writability,
     val language: BoseVoicePromptLanguage? = null,
-    /**
-     * The languages it *will* speak — ⚠ **its list, not our enum**. Each unit offers a
-     * different subset, and the absent ones are not the ones you would guess.
-     */
+    /** The languages this unit offers; each unit's list differs. */
     val languages: List<BoseVoicePromptLanguage> = emptyList(),
 ) : Setting {
     override val kind get() = SettingKind.VOICE_PROMPTS
 }
 
 /**
- * Rename, offered on a device whose name this repo can write.
- *
- * ⚠ [held] is the name the **headphones** hold, not [DeviceCard.name]. That one is
- * Android's bonded record, which a rename over this protocol does not touch: without
- * this, a rename that works and one that does nothing look identical. Null when the
- * device would not say; the card then falls back to the bonded name.
+ * Rename. [held] is the name the headphones hold, not [DeviceCard.name] (Android's
+ * bonded record, which a rename does not touch). Null when the device would not say;
+ * the card then shows the bonded name.
  */
 data class NameRow(
     val held: String?,
@@ -324,11 +270,9 @@ data class NameRow(
 }
 
 /**
- * What the headphones are paired with, and whether they are advertising for a new one.
- *
- * ⚠ **The list is read only.** Connecting, disconnecting and forgetting sit in block
- * `04` beside CLEAR_DEVICE_LIST, and none has been watched being made. Pairing is the
- * exception, and its frame was captured.
+ * What the headphones are paired with, and whether they are in pairing mode. The
+ * list is read only, except forgetting and starting pairing, whose frames were
+ * captured.
  */
 data class ConnectionsRow(
     val devices: List<BoseDevice>,
@@ -337,41 +281,28 @@ data class ConnectionsRow(
     override val kind get() = SettingKind.CONNECTIONS
 }
 
-/**
- * The QC45's ANC mode table — see [CncModes] for why it is not [AncMode].
- *
- * ⚠ **Not cacheable across a card open**: the headphones' button moves the selection.
- */
+/** The QC45's ANC mode table ([CncModes]). The headphones' button changes the selection. */
 data class CncRow(
     val cnc: CncModes,
 ) : Setting {
     override val kind get() = SettingKind.CNC
 }
 
-/**
- * Bose's standby timer. ⚠ Not [IdleTimerRow]: "Never" is the value `0`, so a switch
- * beside the number would be a state the headphones cannot be in.
- */
+/** Bose's standby timer. Not [IdleTimerRow]: "Never" is the value `0`, not a switch. */
 data class StandbyRow(
     val standby: BoseStandby,
 ) : Setting {
     override val kind get() = SettingKind.STANDBY
 }
 
-/**
- * Bose's Self Voice. ⚠ Its write takes `<persist> <level>`; the plain SET_GET this
- * once guessed would have sent a malformed frame.
- */
+/** Bose's Self Voice. Its write is `<persist> <level>`. */
 data class SelfVoiceRow(
     val level: SidetoneLevel,
 ) : Setting {
     override val kind get() = SettingKind.SELF_VOICE
 }
 
-/**
- * Customize ANC — **read, never written.** The levels have no established scale, and
- * finding the range on hearing hardware is not free.
- */
+/** Customize ANC: read, never written; the levels have no known scale. */
 data class AdvancedAncRow(
     val value: AdvancedAnc,
 ) : Setting {
@@ -379,8 +310,8 @@ data class AdvancedAncRow(
 }
 
 /**
- * LE Audio — **read, never written: writing it renegotiates the audio link this app is
- * talking over.** [JblFeature.set] exists and is tested, and nothing calls it.
+ * LE Audio: read, never written, because writing renegotiates the link this app
+ * uses. [JblFeature.set] exists and is tested but unused.
  */
 data class LeAudioRow(
     val on: Boolean,
@@ -388,62 +319,46 @@ data class LeAudioRow(
     override val kind get() = SettingKind.LE_AUDIO
 }
 
-/**
- * Auracast — read, never written, for a weaker reason than [LeAudioRow]: nothing here
- * has established what flipping it does.
- */
+/** Auracast: read, never written; what flipping it does is unknown. */
 data class AuracastRow(
     val on: Boolean,
 ) : Setting {
     override val kind get() = SettingKind.AURACAST
 }
 
-/**
- * The codec the link negotiated. ⚠ **Not a setting**: the two ends agree on it, and
- * what an owner can choose is [SoundQualityRow].
- */
+/** The negotiated codec. Not a setting; the owner's choice is [SoundQualityRow]. */
 data class CodecRow(
     val codec: String,
 ) : Setting {
     override val kind get() = SettingKind.CODEC
 }
 
-/** Switch the pair off — offered where this repo can. An action, not a [reading]. */
+/** Switch the pair off, where this repo can. An action, not a [reading]. */
 data object PowerOffRow : Setting {
     override val kind get() = SettingKind.POWER_OFF
     override val reading get() = false
 }
 
-/** How much charge is left — read, never written. */
+/** Charge left; read only. */
 data class BatteryRow(
     val battery: Battery,
     /**
-     * True when the JBL's two cup slots disagreed in the frame [battery] came from.
-     *
-     * ⚠ **Then [battery] is ONE cup and nothing can say which** — see [JblBattery].
-     * Null on every other device: nothing else reports two slots.
+     * True when the JBL's two cup slots disagreed in [battery]'s frame; [battery] is then
+     * one cup, unknown which ([JblBattery]). Null on other devices.
      */
     val cupsDiffer: Boolean? = null,
 ) : Setting {
     override val kind get() = SettingKind.BATTERY
 }
 
-/**
- * How loud it is, on the device's own scale — see [BoseVolume].
- *
- * ⚠ **Shown, never written.** A volume is never raised above where it was found, so
- * a writer would be a decision.
- */
+/** Volume on the device's own scale ([BoseVolume]). Shown, never written. */
 data class LoudnessRow(
     val loudness: BoseLoudness,
 ) : Setting {
     override val kind get() = SettingKind.LOUDNESS
 }
 
-/**
- * Two cells, for earbuds that report them separately. ⚠ **Not [BatteryRow] with one
- * number**: the JLab's two levels were watched drifting apart.
- */
+/** Two cells, for earbuds that report them separately (the JLab's drift apart). */
 data class BudBatteryRow(
     val battery: BudBattery,
 ) : Setting {
@@ -451,12 +366,10 @@ data class BudBatteryRow(
 }
 
 /**
- * The JLab's equaliser, and its four stored curves so a chip knows what to send.
- *
- * ⚠ **`4a` moves the PRESET INDEX and the ten level bytes do NOT land.** `49`'s
- * levels are the CUSTOM slot's, not the selected preset's, so [presets] is what a
- * caller must read to know what a chip will send — see [JLabEq]. Its stored presets are
- * flat while the live curve has two bands cut, so selecting one may RAISE those bands.
+ * The JLab's equaliser and its four stored curves, which are what a chip sends.
+ * `49`'s levels are the Custom slot's, not the selected preset's ([JLabEq]). The
+ * stored presets are flat and the live curve has two cuts, so selecting one may
+ * raise those bands.
  */
 data class JLabEqRow(
     val curve: JLabCurve,
@@ -466,10 +379,8 @@ data class JLabEqRow(
 }
 
 /**
- * The JLab's Safe Hearing ceiling — written, at the owner's explicit request.
- *
- * ⚠ [JLabSafeHearing.Level.DEFAULT] is the LEAST protective, so a caller that sorts
- * these as loudness has them backwards.
+ * The JLab's Safe Hearing ceiling, writable at the owner's explicit request.
+ * [JLabSafeHearing.Level.DEFAULT] is the least protective.
  */
 data class SafeHearingRow(
     val level: JLabSafeHearing.Level,
@@ -477,10 +388,7 @@ data class SafeHearingRow(
     override val kind get() = SettingKind.SAFE_HEARING
 }
 
-/**
- * What each tap on the JLab does — **read only**: its own app draws this screen inert,
- * so no writer has ever been captured.
- */
+/** What each tap on the JLab does. Read only: its own app shows this screen without controls. */
 data class JLabTouchRow(
     val bindings: Map<Pair<JLabTouch.Side, JLabTouch.Tap>, JLabTouch.Action>,
 ) : Setting {
@@ -488,11 +396,8 @@ data class JLabTouchRow(
 }
 
 /**
- * What each control on the headphones does — read, and editable.
- *
- * ⚠ **Editing is only safe because the writer puts a refused action back.** The device
- * coerces one it declines to `NONE`; `Drivers.JblBes.writeGesture` restores it, and
- * [GestureWrite] names the outcomes.
+ * What each control on the headphones does; editable because the writer restores
+ * an action the device refuses (`Drivers.JblBes.writeGesture`, [GestureWrite]).
  */
 data class GesturesRow(
     val bindings: Map<Gesture, GestureAction>,
@@ -501,8 +406,8 @@ data class GesturesRow(
 }
 
 /**
- * The JBL's Max Volume Limiter — **shown, never written**. The device and its app
- * change it freely; it is read-only because it is hearing protection.
+ * The JBL's Max Volume Limiter: shown, never written, because it is hearing
+ * protection (the device would accept a write).
  */
 data class VolumeLimitRow(
     val on: Boolean,
@@ -511,8 +416,8 @@ data class VolumeLimitRow(
 }
 
 /**
- * Bose `01 0e`, named for keeping the noise setting. The name is the vendor's and
- * power-cycling showed mode and level return either way; the card says so.
+ * Bose `01 0e`. The vendor names it for keeping the noise setting, but mode and level
+ * survived a power cycle either way; the card says so.
  */
 data class CncPersistenceRow(
     val on: Boolean,
@@ -520,7 +425,7 @@ data class CncPersistenceRow(
     override val kind get() = SettingKind.CNC_PERSISTENCE
 }
 
-/** Two devices at once. ⚠ The XM4 refuses it to everyone, the QC45 takes it. */
+/** Two devices at once. The XM4 refuses it to everyone; the QC45 accepts it. */
 data class MultipointRow(
     val on: Boolean,
     val writability: Writability,
@@ -528,7 +433,7 @@ data class MultipointRow(
     override val kind get() = SettingKind.MULTIPOINT
 }
 
-/** DSEE Extreme — `true` is `UpscalingSettingValue.AUTO`, not a generic "on". */
+/** DSEE Extreme; `true` is `UpscalingSettingValue.AUTO`. */
 data class DseeRow(
     val on: Boolean,
     val writability: Writability,
@@ -536,7 +441,7 @@ data class DseeRow(
     override val kind get() = SettingKind.DSEE
 }
 
-/** Pause when the headphones come off. ⚠ Not [AutoOffRow], which powers them down. */
+/** Pause when the headphones come off. Not [AutoOffRow], which powers them down. */
 data class PauseOnRemovalRow(
     val on: Boolean,
     val writability: Writability,
@@ -551,17 +456,14 @@ data class SpeakToChatRow(
     override val kind get() = SettingKind.SPEAK_TO_CHAT
 }
 
-/**
- * Speak-to-Chat's sensitivity, voice focus and mode-out time. ⚠ **One value, because
- * the device sends one frame** — see [ChatDetail].
- */
+/** Speak-to-Chat's sensitivity, voice focus and mode-out time: one frame ([ChatDetail]). */
 data class ChatDetailRow(
     val detail: ChatDetail,
 ) : Setting {
     override val kind get() = SettingKind.CHAT_DETAIL
 }
 
-/** The XM4's touch sensor panel, on or off. ⚠ Not the CUSTOM button, [SonyButtonRow]. */
+/** The XM4's touch sensor panel. Not the CUSTOM button ([SonyButtonRow]). */
 data class TouchPanelRow(
     val on: Boolean,
     val writability: Writability,
@@ -569,7 +471,7 @@ data class TouchPanelRow(
     override val kind get() = SettingKind.TOUCH_PANEL
 }
 
-/** Voice guidance. ⚠ **Switching it ON can make the headphones speak.** */
+/** Voice guidance. Switching it on can make the headphones speak. */
 data class VoiceGuidanceRow(
     val on: Boolean,
     val writability: Writability,
@@ -578,9 +480,8 @@ data class VoiceGuidanceRow(
 }
 
 /**
- * Focus on Voice — **readable always, settable only in ambient mode**, which is
- * [Writability.NotNow] outside it. The XM4 accepts the frame in ANC and silently
- * ignores the byte.
+ * Focus on Voice: always readable, settable only in ambient mode
+ * ([Writability.NotNow] otherwise); the XM4 ignores it in ANC.
  */
 data class FocusOnVoiceRow(
     val on: Boolean,
@@ -589,7 +490,7 @@ data class FocusOnVoiceRow(
     override val kind get() = SettingKind.FOCUS_ON_VOICE
 }
 
-/** Sony's rule about powering off once removed. */
+/** Sony's rule for powering off once removed. */
 data class AutoOffRow(
     val mode: AutoOff,
 ) : Setting {
@@ -603,10 +504,8 @@ data class SoundQualityRow(
 }
 
 /**
- * The XM4's CUSTOM key.
- *
- * ⚠ [options] is **the device's list, not the enum**: [SonyButton.Action] contains
- * `VOLUME_CONTROL`, and the XM4 does not offer it.
+ * The XM4's CUSTOM key. [options] is the device's list, not the enum (which includes
+ * `VOLUME_CONTROL`).
  */
 data class SonyButtonRow(
     val action: SonyButton.Action,

@@ -3,46 +3,30 @@ package org.xinutec.volume.protocol
 /**
  * What asking the XM4 to change its CUSTOM key produced.
  *
- * ⚠ **`Asks` is not a failure and not a success** — it is the device putting a question
- * to the owner, about disconnecting their own audio. Modelled as a distinct outcome so a
- * caller cannot quietly answer it: see #965.
+ * [Asks] is neither failure nor success: the device asks the owner a question
+ * (whether to disconnect their audio), and the caller must answer it explicitly.
  */
 sealed interface ButtonWrite {
     /** The device wants an answer before it will commit. */
     data object Asks : ButtonWrite
 
-    /** Nothing happened — including the ordinary case of writing the value already set. */
+    /** Nothing changed, including writing the value already set. */
     data object Unchanged : ButtonWrite
 }
 
 /**
- * The five ANC drivers, one per wire format.
- *
- * Every byte below was driven against the real headphones and is
- * documented with its evidence in `docs/protocols.md`. **Re-measure before
- * trusting it**; firmware moves things.
+ * The ANC drivers, one per wire format. The bytes and their evidence are in
+ * `docs/protocols.md`; firmware can move them, so re-measure before trusting.
  */
 object Drivers {
     /**
-     * Bose QC45. Its ANC lives in block `1f`, which the first sweep never reached
-     * because blocks `0a`–`0d` answer "block not supported" and read like the end
-     * of the map.
+     * Bose QC45. ANC lives in block `1f` (blocks `0a`-`0d` answer "not supported",
+     * which looks like the end of the map but is not).
      *
-     * Slots are the device's own mode table: 0 Quiet, 1 Aware, 2 Home, 3 unnamed.
-     * Only the two ends are mapped here — Home is a user-defined level, not a
-     * fourth semantic mode.
-     *
-     * ✅ **Those names come from the device, not from this file** — `1f 01 05 00`
-     * returns all four slots with their names, and it reads `Quiet`, `Aware`,
-     * `Home`, `""`. Checked because the QC35's table was invented and
-     * inverted; read and write shared it, so nothing internal could disagree.
-     * This one is answered from outside that loop.
-     *
-     * ⚠ **Home is a third real mode this driver cannot express.** [modes] offers
-     * two, and [read] calls anything but level `00` AMBIENT — so a user who
-     * selects Home on the headphones (level `09` when last read) sees "Ambient"
-     * on the card. The QC45's ANC is an eleven-point scale, modelled here as its
-     * two ends.
+     * Slots are the device's own mode table, names read from `1f 01 05 00`: 0 Quiet,
+     * 1 Aware, 2 Home, 3 unnamed. Only the two ends are mapped. Home is an
+     * eleven-point level this driver cannot express: [read] reports any level but
+     * `00` as AMBIENT.
      */
     object BoseQc45 :
         AncDriver,
@@ -50,7 +34,7 @@ object Drivers {
         MultipointDriver {
         override val modes = setOf(AncMode.ANC, AncMode.AMBIENT)
 
-        /** Quiet · Aware · Home · Commute — see [AncDriver.namesOwnModes]. */
+        /** Quiet, Aware, Home, Commute: see [AncDriver.namesOwnModes]. */
         override val namesOwnModes = true
 
         override fun readMultipoint(t: Transport): Boolean? =
@@ -61,19 +45,15 @@ object Drivers {
         }
 
         /**
-         * The tone controls. ⚠ **Not [EqDriver]**, on purpose: that interface is
-         * built around a preset the device chooses a curve for, and the QC45 has no
-         * preset on the wire at all. Making it fit would mean inventing an id to put
-         * in [EqSetting.preset], which is the kind of tidy lie that later reads as a
-         * measurement.
+         * The tone controls. Not an [EqDriver]: that interface assumes a preset id, and
+         * the QC45 has none on the wire.
          */
         fun readEq(t: Transport): BoseBands? = BoseEq.state(t.exchange(BoseEq.get()))
 
         /**
-         * **Three frames, one per band**, because that is what the vendor app
-         * sends — and each draws the full state back, so the last reply is the whole
-         * answer. Sending fewer is untested: nothing says a band left alone keeps its
-         * value across a partial write.
+         * One frame per band, as the vendor app sends; each reply carries the full
+         * state, so the last one is the answer. Whether a partial write keeps the other
+         * bands is untested.
          */
         internal fun writeEq(t: Transport, bands: BoseBands): BoseBands? {
             val replies = BoseEq.setAll(bands).map { t.exchange(it) }
@@ -94,22 +74,19 @@ object Drivers {
             confirm(action, writeButton(t, action) ?: readButton(t))
 
         /**
-         * The mode table and which slot is selected — **one exchange, not two.**
-         *
-         * ⚠ The `1f 01` transaction already carries a `1f 03` Status among its frames,
-         * so asking for the active slot separately would be a second round trip for a
-         * byte that is already in the buffer. Measured from the capture, not assumed.
+         * The mode table and the active slot in one exchange: the `1f 01` reply already
+         * carries a `1f 03` Status.
          */
         fun readModes(t: Transport): CncModes? {
             val buffer = t.exchange(BoseCncModes.list())
             val modes = BoseCncModes.modes(buffer)
             if (modes.isEmpty()) return null
-            // `1f 08` rides along in the same transaction, so occupancy costs no extra
-            // round trip — and without it a free slot cannot be told from a full one.
+            // `1f 08` (slot occupancy) comes in the same reply; without it a free slot
+            // cannot be told from a full one.
             return CncModes(modes, BoseCncModes.activeSlot(buffer), BoseCncModes.slotsOf(buffer))
         }
 
-        /** Turn a mode's wind block on or off, confirmed against the table as it stands. */
+        /** Turns a mode's wind block on or off, confirmed against a fresh read of the table. */
         fun setWindBlock(t: Transport, slot: Int, on: Boolean): Confirmation<CncModes> {
             val mode =
                 readModes(t)?.modes?.firstOrNull { it.slot == slot }
@@ -123,10 +100,8 @@ object Drivers {
         }
 
         /**
-         * Fill an empty slot, then report the table as it stands.
-         *
-         * ⚠ **Both frames or neither.** The record write alone leaves the slot
-         * unoccupied and the mode invisible — see [BoseCncModes.create].
+         * Fills an empty slot, then reads the table back. Sends both frames: the record
+         * alone leaves the slot unoccupied and the mode invisible ([BoseCncModes.create]).
          */
         fun createMode(
             t: Transport,
@@ -143,15 +118,11 @@ object Drivers {
         }
 
         /**
-         * Empty a slot.
+         * Empties a slot. Destructive; refuses slots the device marks not editable
+         * (Quiet and Aware are built in and cannot be restored from here).
          *
-         * ⚠ **Destructive, and the device has only four slots.** Refuses a slot the
-         * device reports as not editable: Quiet and Aware are built in, and a blanked
-         * record in one of those is not something this repo can put back.
-         *
-         * **Confirmed by the OCCUPANCY bit, not by the record.** A blanked slot still
-         * answers with a full-length record, so reading the name back would report
-         * success for a delete whose `1f 08` write never landed.
+         * Confirmed by the occupancy bit, not the record: a blanked slot still answers
+         * with a full-length record.
          */
         fun deleteMode(t: Transport, slot: Int): Confirmation<CncModes> {
             val before = readModes(t) ?: return Confirmation.Unverifiable
@@ -170,11 +141,8 @@ object Drivers {
         }
 
         /**
-         * Select a slot.
-         *
-         * ⚠ **Confirmed against the slot the DEVICE reports, not the one asked for.** The
-         * button on the headphones moves the selection too, so a write and a press can
-         * race; echoing the request would show a mode the wearer is not in.
+         * Selects a slot, confirmed against the slot the device reports: the button on
+         * the headphones can change it at the same time.
          */
         fun selectMode(t: Transport, slot: Int): Confirmation<CncModes> {
             t.exchange(BoseCncModes.select(slot))
@@ -182,15 +150,11 @@ object Drivers {
         }
 
         /**
-         * Move one mode's level on the eleven-point scale.
+         * Sets one mode's level on the eleven-point scale.
          *
-         * ⚠ **Re-read first**: the level goes out inside a record carrying the mode's
-         * NAME and its undecoded [BoseCncModes.Mode.nameId], and a stale copy of those
-         * would rename the mode as a side effect of moving a slider.
-         *
-         * **Only a mode the device marks editable.** Quiet and Aware report
-         * [BoseCncModes.Mode.editable] false, and nothing here has established what the
-         * firmware does with a write to one of them.
+         * Re-reads first: the level is written inside a record that also carries the
+         * mode's name and [BoseCncModes.Mode.nameId], and stale copies would rename it.
+         * Only modes the device marks editable; writes to Quiet and Aware are untested.
          */
         fun setModeLevel(t: Transport, slot: Int, level: Int): Confirmation<CncModes> {
             val mode =
@@ -207,26 +171,19 @@ object Drivers {
         private const val AWARE: Byte = 0x01
 
         override fun read(t: Transport): AncMode? {
-            // 01 05 reads the ACTIVE level, and is read-only: three writes there
-            // were refused 04 01 05. The reply is a Status frame whose payload is
-            // `0b <level> 03`, so the level is the SIXTH byte, not the fifth —
-            // 0b is a constant and reads convincingly like data.
+            // `01 05` reads the active level and is read-only (writes are refused
+            // `04 01 05`). The payload is `0b <level> 03`, so the level is the sixth
+            // byte; `0b` is a constant.
             val r = t.exchange(BoseFrame.encode(0x01, 0x05, BoseOperator.GET))
-            //
-            // ✅ Which end is which is the device's word, cross-checked against a
-            // state this session did not set: `1f 03` reported the active slot as
-            // `01`, whose name in the slot table is "Aware", and this read answered
-            // `0b 0a 03` — level `0a`. So `0a` is the transparent end and `00` the
-            // quiet one. ⚠ Every level between them reads AMBIENT here.
+            // `0a` is the transparent end and `00` the quiet one (cross-checked against
+            // the slot table's "Aware"). Every level between reads AMBIENT here.
             val level = r.getOrNull(5) ?: return null
             return if (level == 0x00.toByte()) AncMode.ANC else AncMode.AMBIENT
         }
 
         override fun write(t: Transport, mode: AncMode) {
             val slot = if (mode == AncMode.ANC) QUIET else AWARE
-            // ⚠ Operator 05 is Start, and the payload order is <slot> 01, not
-            // 01 <slot>. The one captured example had 01 in both bytes, which hid
-            // the order until a slot other than 1 was tried.
+            // Operator 05 is Start, and the payload is `<slot> 01`, not `01 <slot>`.
             t.exchange(BoseFrame.encode(0x1f, 0x03, BoseOperator.START, byteArrayOf(slot, 0x01)))
         }
 
@@ -236,14 +193,9 @@ object Drivers {
     /** Shared by both Bose models, whose framing is identical. */
     private object Bose {
         /**
-         * `01 02` is the device name, as the owner set it — see [BoseName.of] for the
-         * leading byte that is not part of it.
-         *
-         * **A separate exchange, and usually an unnecessary one.** The same frame comes
-         * back inside `01 01` GET_ALL, so a caller that is reading the settings anyway
-         * should take [BoseAll.name] instead of asking twice. This exists for the paths
-         * that have no settings read: identifying a renamed device, where the answer is
-         * what decides *which driver* to use.
+         * `01 02`, the device name as the owner set it (see [BoseName.of] for the leading
+         * byte). `01 01` GET_ALL returns the same frame, so callers already reading
+         * settings should use [BoseAll.name]; this is for identifying a renamed device.
          */
         fun name(t: Transport): String? =
             BoseFrame.frames(t.exchange(BoseName.get())).firstNotNullOfOrNull {
@@ -252,29 +204,13 @@ object Drivers {
     }
 
     /**
-     * Bose QC35. Same framing as the QC45, different table — `01 06` is ANC here
-     * and is a function the QC45 reports unsupported. Three states, not a scale.
+     * Bose QC35. Same framing as the QC45; ANC is `01 06` (unsupported on the QC45)
+     * with three states: `00` Off, `01` High, `03` Low. There is no pass-through
+     * ([AncMode.ANC_LOW]).
      *
-     * ⚠ **All three mode bytes were once wrong, and in a way that
-     * inverted the two that matter.** The table read `00` ANC · `01` AMBIENT ·
-     * `03` OFF; the device means `00` **Off** · `01` **High** · `03` **Low**. So
-     * this app's "Off" chip turned cancelling *down* rather than off, and its
-     * "Noise cancelling" chip turned it *off* — the one a person reaches for in a
-     * noisy place did the opposite, which is a state somebody might answer by
-     * turning the volume up.
-     *
-     * **The wrong table was self-consistent, so nothing on this side could catch
-     * it.** [read] and [write] shared it, so a write read back as the mode it had
-     * asked for, the card drew that mode, and `DriversTest` asserted the same three
-     * pairs. Every check agreed with every other and all of them were wrong
-     * together. What broke it was **the vendor app**: Bose Connect names these
-     * High/Low/Off on screen, and driving each one there while reading `01 06` from
-     * this side gave three labelled bytes that no amount of internal consistency
-     * could have produced.
-     *
-     * **The QC35 has no pass-through at all** — see [AncMode.ANC_LOW]. The
-     * earlier table's `AMBIENT` was a mode this device does not have, which is the
-     * detail that should have looked wrong on paper before any of it was driven.
+     * The byte meanings come from the vendor app's labels (Bose Connect shows
+     * High/Low/Off), not from this code: an earlier table here was self-consistent
+     * and inverted, and only an outside reference catches that.
      */
     object BoseQc35 :
         AncDriver,
@@ -294,16 +230,10 @@ object Drivers {
         }
 
         /**
-         * Forget a paired device — **only one that is not connected**.
-         *
-         * ⚠ **The connected check is the whole safety argument**, and it is made against
-         * a list read *in this call* rather than one the UI is holding: the order and
-         * the connected bits both move, so a decision taken from a stale list is a
-         * decision about a different device. See [BoseDevices] for the ordering.
-         *
-         * **This is narrower than the vendor app on purpose.** Bose Connect will
-         * disconnect-and-forget a live device; refusing that costs the ability to evict
-         * the phone you are holding, which is not a loss.
+         * Forgets a paired device, only one that is not connected. The connected check
+         * uses a list read in this call: order and connected bits change, so a stale
+         * list could name a different device. Narrower than Bose Connect, which also
+         * forgets a live device.
          */
         fun forget(t: Transport, address: BoseAddress): Forget {
             val before = BoseDevices.state(t.exchange(BoseDevices.list()))
@@ -313,20 +243,15 @@ object Drivers {
                 return Forget.Connected(name)
             }
             t.exchange(BoseForget.frame(address.bytes))
-            // ⚠ Re-read rather than trust the Result echo: the echo repeats the address
-            // it was given, which it would do whether or not the entry went.
+            // Re-read: the Result echo repeats the address whether or not the entry went.
             val after = BoseDevices.state(t.exchange(BoseDevices.list()))
             if (after.isEmpty()) return Forget.Unverifiable
             return if (after.none { it.address == address }) Forget.Forgot else Forget.StillThere
         }
 
         /**
-         * The paired devices, with their names.
-         *
-         * **One exchange for the list, then one per device for the name** — `04 05`
-         * INFO is keyed by the address, so there is no batch form. The names are what
-         * make the list mean anything: the addresses alone are unreadable, and this is
-         * the phone the app is talking over sitting next to a laptop.
+         * The paired devices with their names: one exchange for the list, then one
+         * `04 05` INFO per device (it is keyed by address; there is no batch form).
          */
         fun readDevices(t: Transport): List<BoseDevice> =
             BoseDevices.state(t.exchange(BoseDevices.list())).map { d ->
@@ -337,11 +262,8 @@ object Drivers {
         fun readPairing(t: Transport): Boolean? = BosePairing.on(t.exchange(BosePairing.get()))
 
         /**
-         * Bose Connect's **CONNECT NEW**.
-         *
-         * **Read back with a separate Get.** The START's own Result says what the
-         * transaction did; only an independent read says the device is still in that
-         * mode by the time anyone looks.
+         * Bose Connect's CONNECT NEW, confirmed by a separate Get: the START's Result
+         * only says the transaction ran.
          */
         fun startPairing(t: Transport): Confirmation<Boolean> {
             t.exchange(BosePairing.enter())
@@ -352,38 +274,21 @@ object Drivers {
     }
 
     /**
-     * SoundLink Revolve — **the first device here that is not headphones**.
+     * SoundLink Revolve, a speaker. Same protocol and channel as the QC35 (BMAP over
+     * SPP `00001101`); see `docs/bose-read-surface.md`.
      *
-     * ✅ **It is the QC35's protocol on the QC35's channel**, established by sweep:
-     * BMAP over SPP `00001101`, 269 of 288 GETs answered, and a standby-timer
-     * round trip written and restored. Nothing in [BoseSettingsDriver] needed changing for
-     * it — the wake, the framing and the settings reads all worked unmodified on a device
-     * none of them was written for. See `docs/bose-read-surface.md`.
-     *
-     * ⚠ **No ANC**, so not an [AncDriver]: `01 06` ANR answers `04 01 04`, function not
-     * supported — a speaker has nothing to cancel.
-     *
-     * Also absent, measured rather than assumed: `01 09` BUTTONS and `01 0a` MULTIPOINT
-     * both answer `04 01 04`. What it does have that the QC35 does not is `02 05`
-     * CHARGER_DETECT and a whole block `07` CONTROL.
+     * Not an [AncDriver]: `01 06` answers `04 01 04` (not supported), as do `01 09`
+     * buttons and `01 0a` multipoint. It adds `02 05` charger detect and block `07`.
      */
     object BoseRevolve : BoseSettingsDriver {
         override fun name(t: Transport): String? = Bose.name(t)
 
-        /**
-         * How loud it is, on its own scale — `05 05`, read-only.
-         *
-         * ⚠ See [BoseVolume]: the absence of a writer is a decision, not a gap.
-         */
+        /** Its volume on its own scale, `05 05`. Read only; see [BoseVolume]. */
         fun readVolume(t: Transport): BoseLoudness? = BoseVolume.state(t.exchange(BoseVolume.get()))
 
         /**
-         * The auto-standby, in minutes — `01 04`.
-         *
-         * ⚠ **Read directly rather than through [BoseSettingsDriver.readAll].** `01 01`
-         * GET_ALL was never driven on this unit; the QC35 gets its standby that way and
-         * borrowing that here would be extrapolation. This function WAS driven, both
-         * ways, and restored: 180 → 60 → 180.
+         * Auto-standby in minutes, `01 04`. Read directly: GET_ALL was never tested on
+         * this unit, while this function was (180 -> 60 -> 180).
          */
         fun readStandby(t: Transport): BoseStandby? =
             BoseStandbyTimer.state(
@@ -394,7 +299,7 @@ object Drivers {
                 ) ?: return null,
             )
 
-        /** Whether it is on the charger — `02 05`, which the QC35 does not answer. */
+        /** Whether it is on the charger, `02 05`. */
         fun readCharging(t: Transport): Boolean? =
             when (
                 BoseFrame
@@ -411,24 +316,8 @@ object Drivers {
     }
 
     /**
-     * JBL Tour One M2, over **GATT** — the one device here whose control is not
-     * RFCOMM at all.
-     *
-     * The body is TLV pairs: `01` ANC, `02` ambient, `03` TalkThru.
-     *
-     * ✅ **All three driven, TalkThru** — and confirmed against the
-     * vendor app's own selector, which is what makes it TalkThru rather than merely
-     * "the third slot went to 1". Its screen showed TalkThru highlighted.
-     *
-     * ⚠ **[modes] once omitted OFF, so the one thing a JBL owner most
-     * obviously wants could not be done here at all.** Nothing else was missing:
-     * [read] already decodes the all-zero frame as OFF and [write] already builds
-     * it, because "exactly one slot is set" makes OFF fall out of the same
-     * arithmetic. The gap was three words in a set, and it survived because the
-     * inventory that would have caught it (#974) counts the vendor app's *rows* —
-     * and its Ambient Sound Control master switch lives *inside* the ANC row rather
-     * than beside it. A parity analysis built from someone else's UI cannot see a
-     * gap of that shape. #1041.
+     * JBL Tour One M2, over GATT. The ANC body is TLV pairs: `01` ANC, `02` ambient,
+     * `03` TalkThru; exactly one is set, and all zero is OFF.
      */
     object JblBes :
         AncDriver,
@@ -438,21 +327,10 @@ object Drivers {
         override val modes =
             setOf(AncMode.OFF, AncMode.ANC, AncMode.AMBIENT, AncMode.TALK_THRU)
 
-        /**
-         * `aa 91 07 12 01 <anc> 02 <amb> 03 <talkthru>`.
-         *
-         * **This used to report TalkThru as OFF**, because it only looked at the
-         * first two slots and fell through to OFF — so a real mode the device was
-         * actually in rendered as the one state the JBL cannot be put into from
-         * here. Found the moment TalkThru was first driven. The length guard was
-         * `< 9` while the byte it now reads is index 9, which needs 10.
-         */
+        /** `aa 91 07 12 01 <anc> 02 <amb> 03 <talkthru>`. */
         override fun read(t: Transport): AncMode? {
-            // ⚠ **The command byte is checked, not just the `aa`.** Every frame this
-            // chip sends starts `aa`, including the `aa b1` GetSetFeature poll it
-            // runs every four seconds, so `aa` alone admits any of them — and the TLV slots would
-            // then be read out of a frame about the battery. Being strict turns a
-            // confident wrong mode into an honest "cannot say".
+            // Check the command byte, not only `aa`: every frame starts `aa`, including
+            // the `aa b1` poll the chip sends every four seconds.
             return Bes.ask(t, Bes.encode(ANC_CMD, 0x11)) { r ->
                 if (r.size < 10 || r[0] != Bes.HEADER || r[1] != ANC_CMD) return@ask null
                 when {
@@ -466,14 +344,13 @@ object Drivers {
 
         private const val ANC_CMD: Byte = 0x91.toByte()
 
-        /** `aa 11` asks; [Bes.name] decodes the reply — shared with the LIVE PRO 2. */
+        /** `aa 11` asks; [Bes.name] decodes. Shared with the LIVE PRO 2. */
         override fun name(t: Transport): String? = Bes.ask(t, OutFrame(Bes.NAME_GET), Bes::name)
 
         override fun write(t: Transport, mode: AncMode) {
             val anc = if (mode == AncMode.ANC) 1 else 0
             val amb = if (mode == AncMode.AMBIENT) 1 else 0
-            // Exactly one slot is set; OFF is all three zero, which is how the
-            // device reports the state and how its app writes it.
+            // Exactly one slot is set; OFF is all three zero, as the device reports it.
             val talk = if (mode == AncMode.TALK_THRU) 1 else 0
             t.exchange(
                 Bes.encode(
@@ -493,12 +370,8 @@ object Drivers {
             Bes.ask(t, JblAutoOff.get(), JblAutoOff::state)
 
         /**
-         * Send it, and say nothing about whether it took.
-         *
-         * ⚠ **Returns Unit on purpose.** The device answers `aa 00 02 33 00`, which is
-         * an ack — it says the frame arrived, not that the setting moved, and this
-         * repo has been wrong once already by reading one of those as an answer. The
-         * caller re-reads; [readAutoOff] is the only thing that knows.
+         * Returns Unit: the reply `aa 00 02 33 00` only acknowledges the frame.
+         * [readAutoOff] is what says whether it took.
          */
         internal fun writeAutoOff(t: Transport, v: TimedOff) {
             t.exchange(JblAutoOff.set(v))
@@ -506,24 +379,16 @@ object Drivers {
 
         fun readCurve(t: Transport): EqCurve? = Bes.ask(t, JblEq.get(), JblEq::curve)
 
-        /** Read only, deliberately — [JblSafeSound] says why there is no writer. */
+        /** Read only; [JblSafeSound] says why. */
         fun readVolumeLimit(t: Transport): Boolean? =
             Bes.ask(t, JblSafeSound.get(), JblSafeSound::state)
 
         fun readSpatial(t: Transport): Spatial? = Bes.ask(t, JblSpatial.get(), JblSpatial::state)
 
         /**
-         * Write both the switch and the mode, and return what the device then reports.
-         *
-         * **Unlike [writeAutoOff] this can return the new state**, because `aa 9d`
-         * answers with the status frame rather than an ack — so the read-back is the
-         * reply itself and costs no extra round trip. Still a read-back and not an
-         * assumption: [JblSpatial.state] returns null if the device answered something
-         * else, and a null here means *unknown*, never *it worked*.
-         *
-         * The mode goes with every write because the device takes both in one frame;
-         * there is no way to change the switch alone, which is also why the vendor
-         * app's mode buttons switch the feature on.
+         * Writes the switch and the mode together (the device has no frame for the switch
+         * alone) and returns the state from the reply: `aa 9d` answers with the status
+         * frame. Null means unknown.
          */
         internal fun writeSpatial(t: Transport, v: Spatial): Spatial? =
             Bes.ask(t, JblSpatial.set(v), JblSpatial::state)
@@ -531,14 +396,14 @@ object Drivers {
         override fun readVoiceAware(t: Transport): VoiceAware? =
             Bes.ask(t, JblVoiceAware.get(), JblVoiceAware::state)
 
-        /** Level and switch in one frame, and the reply is the read-back — as [writeSpatial]. */
+        /** Level and switch in one frame; the reply is the state, as [writeSpatial]. */
         internal fun writeVoiceAware(t: Transport, v: VoiceAware): VoiceAware? =
             Bes.ask(t, JblVoiceAware.set(v), JblVoiceAware::state)
 
         fun readSmartTalk(t: Transport): SmartTalk? =
             Bes.ask(t, JblSmartTalk.get(), JblSmartTalk::state)
 
-        /** Switch and hold in one frame, and the reply is the read-back — as [writeSpatial]. */
+        /** Switch and hold in one frame; the reply is the state, as [writeSpatial]. */
         internal fun writeSmartTalk(t: Transport, v: SmartTalk): SmartTalk? =
             Bes.ask(t, JblSmartTalk.set(v), JblSmartTalk::state)
 
@@ -555,19 +420,15 @@ object Drivers {
             Bes.ask(t, JblGestures.get(), JblGestures::state)
 
         /**
-         * **Returns the charge AND whether the cups agreed**, because both come off the
-         * same frame. [JblBattery.cupsDiffer] is the warrant for reading one byte as the
-         * pair's charge, and a caller that never sees it prints an unattributable number.
+         * The charge and whether the cups agreed, from one frame: [JblBattery.cupsDiffer]
+         * is what lets one byte stand for the pair.
          */
         fun readCharge(t: Transport): JblCharge? = Bes.ask(t, JblBattery.get(), JblBattery::charge)
 
         override fun readAutoPlay(t: Transport): Boolean? =
             Bes.ask(t, JblAutoPlay.get(), JblAutoPlay::state)
 
-        /**
-         * ⚠ **The reply to the set is an ACK, not the state** — `aa 00 02 35 <on>` — so
-         * this re-reads, exactly as [writeAutoOff] does and unlike [writeSpatial].
-         */
+        /** The reply `aa 00 02 35 <on>` is an ack, so this re-reads. */
         internal fun writeAutoPlay(t: Transport, on: Boolean): Boolean? {
             t.exchange(JblAutoPlay.set(on))
             return readAutoPlay(t)
@@ -576,28 +437,19 @@ object Drivers {
         override fun readBalance(t: Transport): Balance? =
             Bes.ask(t, JblBalance.get(), JblBalance::state)
 
-        /** The level goes back as it was read — [Balance] says why it is not offered. */
+        /** Writes the level back as read; [Balance] says why it is not offered. */
         internal fun writeBalance(t: Transport, v: Balance): Balance? =
             Bes.ask(t, JblBalance.set(v), JblBalance::state)
 
-        /** Read only, deliberately — see [JblPsap]. */
+        /** Read only; see [JblPsap]. */
         fun readPsap(t: Transport): Boolean? = Bes.ask(t, JblPsap.get(), JblPsap::state)
 
         /**
-         * Bind [g] to [want], and put [was] back if the device refuses.
+         * Binds [g] to [want], and writes [was] back if the device refuses.
          *
-         * ⚠ **Two writes on the refusal path, deliberately.** A refused action comes back
-         * as `<gesture> 00`, which IS the binding being cleared — so the only way to leave
-         * the headphones as they were found is to write the old value again. There is no
-         * "undo" frame and no error to catch.
-         *
-         * **[was] is the caller's, not re-read here.** Re-reading first would cost a
-         * round trip and still be a guess about the instant between the two frames; the
-         * card already holds what the last read said, and that is what the owner is
-         * looking at when they tap.
-         *
-         * **The restore is believed from its own status frame**, never assumed. It goes
-         * down the same path that just refused a write.
+         * A refusal comes back as `<gesture> 00`, which clears the binding, so restoring
+         * means writing the old value again. [was] is the caller's last read, not re-read
+         * here. The restore is confirmed from its own status frame.
          */
         override fun writeGesture(
             t: Transport,
@@ -609,8 +461,7 @@ object Drivers {
                 Bes.ask(t, JblGestures.set(g, want)) { JblGestures.changed(it, g) }
                     ?: return GestureWrite.Unanswered
             if (got == want) return GestureWrite.Took(got)
-            // ⚠ Nothing to restore into an empty slot — and writing NONE over NONE would
-            // spend a frame to reach the state it is already in.
+            // Nothing to restore into an empty slot.
             if (was == GestureAction.NONE) {
                 return GestureWrite.RefusedAndRestored(want, GestureAction.NONE)
             }
@@ -624,30 +475,25 @@ object Drivers {
             }
         }
 
-        /** Voice Prompts' switch. Read only — [JblVoicePrompts] says why. */
+        /** Voice Prompts. Read only; [JblVoicePrompts] says why. */
         override fun readVoicePrompts(t: Transport): Boolean? =
             Bes.ask(t, JblVoicePrompts.get(), JblVoicePrompts::state)
 
-        /** Customize ANC. Read only — [JblAdvancedAnc] says why there is no writer. */
+        /** Customize ANC. Read only; [JblAdvancedAnc] says why. */
         override fun readAdvancedAnc(t: Transport): AdvancedAnc? =
             Bes.ask(t, JblAdvancedAnc.get(), JblAdvancedAnc::state)
 
         /**
-         * One key out of the `aa b1` feature bag — [JblFeature.Key.LE_AUDIO] and
-         * [JblFeature.Key.AURACAST] are the two that are named.
-         *
-         * ⚠ **One key per exchange, because a get answers about the FIRST key only** —
-         * measured: asking `01` and `02` together returned `01` alone. The
-         * vendor SDK's list form buys nothing on this firmware.
+         * One key of the `aa b1` feature bag ([JblFeature.Key.LE_AUDIO],
+         * [JblFeature.Key.AURACAST]). One key per exchange: a get answers only the first
+         * key asked.
          */
         fun readFeature(t: Transport, key: JblFeature.Key): Boolean? =
             Bes.ask(t, JblFeature.get(key)) { JblFeature.state(it, key) }
 
         /**
-         * Switch the pair off. ⚠ **Ends the session**; see [JblPowerOff].
-         *
-         * Returns nothing, for the reason [SonyXm4.powerOff] returns nothing: the link
-         * drops as the device acts, so there is no one left to answer a read-back.
+         * Switches the pair off, ending the session ([JblPowerOff]). Returns nothing: the
+         * link drops before anything could be read back.
          */
         fun powerOff(t: Transport) {
             t.exchange(JblPowerOff.off())
@@ -657,10 +503,8 @@ object Drivers {
             Bes.ask(t, JblSmartAv.set(v), JblSmartAv::state)
 
         /**
-         * Read the curve, write [table] and [gains] into that frame, and read back.
-         *
-         * ⚠ The read up front is not a wasted round trip: [JblEq.set] builds the write
-         * from it precisely so the thirteen unexplained bytes go back unchanged.
+         * Reads the curve, writes [table] and [gains] into that frame, and reads back.
+         * The read keeps the thirteen undecoded bytes as the device had them.
          */
         internal fun writeCurve(t: Transport, table: JblCurveTable, gains: List<Float>): EqCurve? {
             val read = t.exchange(JblEq.get())
@@ -669,13 +513,13 @@ object Drivers {
             return readCurve(t)
         }
 
-        /** The reply is an ack, so the truth is a re-read — see [writeAutoOff]. */
+        /** The reply is an ack, so confirmed by a re-read. */
         override fun setAutoOff(t: Transport, v: TimedOff): Confirmation<TimedOff> {
             writeAutoOff(t, v)
             return confirm(v, readAutoOff(t))
         }
 
-        /** The reply is the status frame — see [writeSpatial]. */
+        /** The reply is the status frame; see [writeSpatial]. */
         override fun setSpatial(t: Transport, v: Spatial): Confirmation<Spatial> =
             confirm(v, writeSpatial(t, v))
 
@@ -702,41 +546,29 @@ object Drivers {
     }
 
     /**
-     * JBL LIVE PRO 2 TWS — the same chip and the same service as [JblBes], and a
-     * different ANC protocol.
-     *
-     * **A second driver rather than a branch inside [JblBes], because the two
-     * disagree about both halves.** Measured against this device, with
-     * every mode confirmed by read-back and TalkThru confirmed by its owner's ears:
+     * JBL LIVE PRO 2 TWS: the same chip and service as [JblBes], a different ANC
+     * protocol.
      *
      * ```
-     * OFF        aa 31 01 00                        ← aa 00 02 31 00   the ack
-     * ANC        aa 31 01 01                        ← aa 00 02 31 00
-     * AMBIENT    aa 91 07 10 01 00 02 01 03 00      ← the M2's own frame, echoed
-     * TALK_THRU  aa 91 07 10 01 00 02 00 03 01      ← echoed
+     * OFF        aa 31 01 00                        <- aa 00 02 31 00   ack
+     * ANC        aa 31 01 01                        <- aa 00 02 31 00
+     * AMBIENT    aa 91 07 10 01 00 02 01 03 00      <- echoed (the M2's frame)
+     * TALK_THRU  aa 91 07 10 01 00 02 00 03 01      <- echoed
      * ```
      *
-     * **[JblBes.read]'s `aa 91 01 11` is WRONG on this model and must not be used
-     * here.** In a confirmed TalkThru it answered `01 01 02 00 03 00` ("ANC") at 11:12
-     * and `01 00 02 01 03 00` ("Ambient") at 11:14 — two different wrong answers for
-     * one real state. The status fields are right every time, and the device returns
-     * **both of them** to a single `aa 21 01 31`:
+     * [JblBes.read]'s `aa 91 01 11` gives wrong, varying answers here. The state is
+     * read with `aa 21 01 31`, which returns two status fields:
      *
      * ```
-     * → aa 21 01 31   ← aa 22 02 31 <anc>  aa 22 02 32 <aa-mode>
+     * -> aa 21 01 31   <- aa 22 02 31 <anc>  aa 22 02 32 <aa-mode>
      * ```
-     * `32` is `EnumAAStatus` from the vendor SDK — `00` off, `01` TalkThru, `02`
-     * Ambient Aware — and it **outranks** `31`: a confirmed TalkThru reads `31 01`
-     * *and* `32 01` together, so a decoder that tested ANC first would call it ANC.
      *
-     * **`aa 32 01 <mode>`, which the SDK builds for exactly this, is refused** —
-     * `aa 00 02 32 04` — while `aa 32 01 00` (off) is accepted. So the SDK's own
-     * generator is not the route on this firmware, and the M2's frame is.
+     * `32` is the SDK's `EnumAAStatus` (`00` off, `01` TalkThru, `02` Ambient) and
+     * takes precedence: TalkThru reads `31 01` and `32 01` together. The SDK's own
+     * `aa 32 01 <mode>` setter is refused (`aa 00 02 32 04`) except for off.
      *
-     * **Writes are refused with status `04` unless BOTH buds are in ears.** With
-     * `aa 21 01 41` reading `00 00` or `00 01`, every setter answered `aa 00 02 <cmd>
-     * 04` and nothing moved; with `01 01` the same bytes took. That is the device's
-     * own guard, not a protocol fault, and it is why [read] is the confirmation.
+     * Writes are refused with status `04` unless both buds are in ears, which is
+     * why [read] is the confirmation.
      */
     object JblLivePro2 :
         AncDriver,
@@ -746,14 +578,14 @@ object Drivers {
         override val modes =
             setOf(AncMode.OFF, AncMode.ANC, AncMode.AMBIENT, AncMode.TALK_THRU)
 
-        /** `aa 31 01 <on>` — ANC on and off, with an `aa 00` ack rather than an echo. */
+        /** `aa 31 01 <on>`: ANC on/off, acked with `aa 00`, not echoed. */
         private const val SET_ANC: Byte = 0x31
 
-        /** The status ids this device answers: `31` ANC, `32` ambient-aware mode. */
+        /** Status ids: `31` ANC, `32` ambient-aware mode. */
         private const val ANC_STATUS: Byte = 0x31
         private const val AA_STATUS: Byte = 0x32
 
-        /** `EnumAAStatus` in the vendor SDK — `00` is off and needs no name here. */
+        /** `EnumAAStatus` in the vendor SDK; `00` is off. */
         private const val AA_TALK_THRU: Byte = 0x01
         private const val AA_AMBIENT: Byte = 0x02
 
@@ -761,8 +593,7 @@ object Drivers {
 
         override fun read(t: Transport): AncMode? {
             val buffer = t.exchange(Bes.encode(Bes.STATUS_GET, ANC_STATUS))
-            // ⚠ The ANC field is the one asked for, so its absence means the reply is
-            // not an answer to this — a battery notification, or nothing at all.
+            // No ANC field means the reply is not an answer to this request.
             val anc = field(buffer, ANC_STATUS) ?: return null
             return when (field(buffer, AA_STATUS)) {
                 AA_TALK_THRU -> AncMode.TALK_THRU
@@ -783,16 +614,13 @@ object Drivers {
             t.exchange(frame)
         }
 
-        /** `aa 11` asks; [Bes.name] decodes. Identical on this model and the M2. */
+        /** `aa 11` asks; [Bes.name] decodes. Same as the M2. */
         override fun name(t: Transport): String? = Bes.ask(t, OutFrame(Bes.NAME_GET), Bes::name)
 
         /**
-         * This model's Audio/Video payloads — see [JblSmartAv.TOUR_ONE_M2] for why they
-         * are a table rather than a constant.
-         *
-         * ⚠ VIDEO is the M2's byte-for-byte; only AUDIO differs. Two entries, not
-         * three: the vendor app offers no OFF on this model, and a mode we cannot name
-         * a payload for must not appear as a chip.
+         * This model's Audio/Video payloads ([JblSmartAv.TOUR_ONE_M2] explains the
+         * table). VIDEO matches the M2; AUDIO differs. No OFF: the vendor app offers
+         * none on this model.
          */
         val SMART_AV =
             mapOf(
@@ -800,14 +628,10 @@ object Drivers {
                 SmartAv.VIDEO to Hex.parse("c5002e005000ffff"),
             )
 
-        /** Walks the buffer, for the reason [readCharge] does. */
+        /** Walks the buffer, as [readCharge] does. */
         override fun readSmartAv(t: Transport): SmartAv? = smartAv(t.exchange(JblSmartAv.get()))
 
-        /**
-         * **The write's own reply is an `aa 83` status frame**, so this reads the
-         * outcome out of it rather than spending a second round trip — measured:
-         * `aa 81 08 …` came back `aa 83 08 …` carrying the new mode.
-         */
+        /** The reply is an `aa 83` status frame carrying the new mode, so no re-read. */
         internal fun writeSmartAv(t: Transport, v: SmartAv): SmartAv? {
             val payload = SMART_AV[v] ?: return null
             return smartAv(t.exchange(JblSmartAv.set(payload)))
@@ -822,32 +646,21 @@ object Drivers {
             return JblSmartAv.state(frame, SMART_AV)
         }
 
-        /** Which buds are being worn — the guard [findBud] needs, and much else. */
+        /** Which buds are worn; [findBud] needs it. */
         fun readInEar(t: Transport): InEar? = Bes.ask(t, JblInEar.get(), JblInEar::state)
 
         /**
-         * Start or stop the locating tone on one bud.
-         *
-         * ⛔ **Returns nothing, deliberately.** `aa 23` reported `00` while a bud was
-         * audibly beeping, so there is no read that can confirm this and a
-         * [Confirmation] built from one would be a lie. The caller shows what it asked
-         * for; the person in the room knows what happened.
-         *
-         * ⚠ The in-ear guard is the CALLER's, not this function's — a driver that
-         * silently refused would leave the UI showing a control that does nothing.
+         * Starts or stops the locating tone on one bud. Returns nothing: `aa 23` read
+         * `00` while a bud was audibly beeping, so no read can confirm it. The in-ear
+         * guard is the caller's, so the UI does not offer a control that does nothing.
          */
         fun findBud(t: Transport, bud: Bud, on: Boolean) {
             t.exchange(JblBeeping.set(bud, on))
         }
 
         /**
-         * Charge, from the frame the vendor app asks with — see [JblBattery.getSdk].
-         *
-         * **Walks the buffer, for the reason [Bes.ask] does.** A reply can begin
-         * with a frame nobody asked for, and every decoder here checks its command byte
-         * and correctly returns null when handed the wrong offset. Reading this with a
-         * bare `exchange` put no battery on the card at all while the device was
-         * answering perfectly — the decode was never the problem, the offset was.
+         * Charge, asked the way the vendor app asks ([JblBattery.getSdk]). Walks the
+         * buffer: a reply can start with an unrequested frame.
          */
         fun readCharge(t: Transport): JblCharge? {
             val buffer = t.exchange(JblBattery.getSdk())
@@ -856,40 +669,29 @@ object Drivers {
         }
 
         /**
-         * The equaliser is a PRESET INDEX here, not the M2's ten-band curve.
-         *
-         * [EqSetting.levels] is empty and that is honest: `aa a2` is silent on this
-         * model, and `aa 42`'s custom-curve reply is four bytes this repo cannot yet
-         * decode. An empty list draws no band sliders; a made-up one would draw ten.
+         * The equaliser is a preset index on this model, not the M2's ten-band curve.
+         * [EqSetting.levels] is empty: `aa a2` is silent here and `aa 42`'s reply is not
+         * decoded, so no band sliders are drawn.
          */
         override fun readEq(t: Transport): EqSetting? =
             Bes.ask(t, JblEqPreset.get(), JblEqPreset::state)?.let { EqSetting(it, emptyList()) }
 
-        /**
-         * ⚠ **`aa 40` answers NOTHING — not an ack, not an echo.** So the write cannot
-         * confirm itself and this returns the read instead, which `setEq` then compares
-         * against what was asked for. Driven on four indices.
-         */
+        /** `aa 40` answers nothing, so this returns a fresh read for `setEq` to compare. */
         override fun writeEq(t: Transport, preset: Int): EqSetting? {
             t.exchange(JblEqPreset.set(preset))
             return readEq(t)
         }
 
         /**
-         * The M2's `aa 91` setter, which is what moves the two ambient modes here.
-         *
-         * ⚠ ANC is deliberately `00`: this frame cannot select it on this model —
-         * `aa 91 07 10 01 01 02 00 03 00` sent from Ambient left the device in
-         * Ambient, four reads over three seconds. [SET_ANC] is the route for ANC.
+         * The M2's `aa 91` setter, used here for the two ambient modes. ANC stays `00`:
+         * this frame cannot select ANC on this model; [SET_ANC] does.
          */
         private fun advanced(ambient: Byte, talkThru: Byte) =
             Bes.encode(0x91.toByte(), 0x10, 0x01, 0x00, 0x02, ambient, 0x03, talkThru)
 
         /**
-         * One status field out of a reply that carries several, concatenated.
-         *
-         * ⚠ [Bes.frame] walks them: a single `aa 21 01 31` is answered by an `aa 22`
-         * for `31` AND one for `32`, and which arrives first is not fixed.
+         * One status field from a reply of several concatenated frames: `aa 21 01 31`
+         * draws an `aa 22` for `31` and one for `32`, in no fixed order.
          */
         private fun field(buffer: ByteArray, id: Byte): Byte? {
             val frame = Bes.frame(buffer) { Bes.status(it, id) != null } ?: return null
@@ -898,31 +700,20 @@ object Drivers {
     }
 
     /**
-     * Sony WH-1000XM4.
+     * Sony WH-1000XM4. Reads answer only in a session whose DATA frames are acked
+     * ([SonyFrame] frames, [ackFor] acks); one-shot, `66 02` gets a bare ACK.
      *
-     * ⚠ Reads answer only inside a session whose DATA frames are acknowledged;
-     * [SonyFrame] does the framing and [ackFor] the acking. One-shot, `66 02`
-     * returns a bare ACK, which reads like "no such command" and is not.
-     *
-     * Byte roles were measured by changing the mode in the vendor app three times
-     * and re-reading. Bytes 1, 3 and 4 held `02 01 00` in every state and are NOT
-     * identified — they are echoed back verbatim rather than reasoned about.
+     * Bytes 1, 3 and 4 of the mode frame (`02 01 00` in every state) are not
+     * identified and are echoed back as read.
      */
     class SonyXm4 :
         AncDriver,
         EqDriver,
         MultipointDriver {
         /**
-         * ⚠ **Sony frames carry an alternating sequence bit, and it is not
-         * decoration.** Send two frames with the same one and the device treats the
-         * second as a retransmission and ignores it — silently, so a read returns
-         * nothing and the screen says "this device reports no mode", which is
-         * exactly what another device legitimately says.
-         *
-         * A hard-coded `00` therefore worked for as long as each session asked
-         * exactly one question, and broke the moment a session opener was added in
-         * front of the read. Per instance, not per object: two headphones must not
-         * share a counter, which is why [Registry] builds a fresh driver per device.
+         * The alternating sequence bit. A frame with the same bit as the last is taken as
+         * a retransmission and silently ignored. Per instance, so two headphones never
+         * share it; [Registry] builds a driver per device.
          */
         private var seq: Byte = 0
 
@@ -935,12 +726,8 @@ object Drivers {
         override val modes = setOf(AncMode.OFF, AncMode.ANC, AncMode.AMBIENT)
 
         /**
-         * `CONNECT_GET_PROTOCOL_INFO`, which is what turns a socket into a session.
-         *
-         * The probe always sent this first and every read worked; the driver did
-         * not, and read fine — until a Bluetooth cycle gave it a fresh link, after
-         * which `66 02` answered with an ACK and nothing else. So it is not
-         * ceremony: it is the difference between a session and a socket.
+         * `CONNECT_GET_PROTOCOL_INFO`, which opens the session: on a fresh link, `66 02`
+         * without it answers only an ACK.
          */
         override fun prepare(t: Transport) {
             exchangeFramed(t, SonyPayload.table1(0x00, 0x00))
@@ -950,26 +737,23 @@ object Drivers {
             /** `NcAsmInquiredType.NOISE_CANCELLING_AND_AMBIENT_SOUND_MODE`. */
             const val TYPE: Byte = 0x02
 
-            /** The maximum of the twenty ambient steps the capability reports. */
+            /** The top of the twenty ambient steps the capability reports. */
             const val AMBIENT_MAX: Byte = 0x14
 
-            /** `AsmId.NORMAL` — Focus on Voice off. */
+            /** `AsmId.NORMAL`: Focus on Voice off. */
             const val NORMAL: Byte = 0x00
 
-            /** `AsmId.VOICE` — Focus on Voice on. */
+            /** `AsmId.VOICE`: Focus on Voice on. */
             const val VOICE: Byte = 0x01
 
             /**
-             * How many extra reads to spend looking for a displaced answer.
-             *
-             * Two, because two is what the measurement showed: one volunteered frame
-             * ahead of the reply. A larger number would turn a device that has stopped
-             * answering into a long stall, and this runs on the settings path where the
-             * user is waiting.
+             * Extra reads to find an answer displaced by a volunteered frame. Two covers
+             * the one frame measured ahead of a reply; more would stall a silent device on
+             * the settings path.
              */
             const val EXTRA_READS = 2
 
-            /** `ALERT_NTFY_PARAM` — the device asking, not answering. */
+            /** `ALERT_NTFY_PARAM`: the device asking, not answering. */
             const val ALERT: Byte = 0x99.toByte()
         }
 
@@ -990,51 +774,34 @@ object Drivers {
         }
 
         /**
-         * **Focus on Voice** — `AsmId`, byte 6 of the frame [write] already sends.
-         *
-         * ✅ **Driven on the XM4, worn**, and confirmed by independent
-         * reads: `67 02 01 02 00 01 00 14` then `67 02 01 02 00 01 01 14`.
-         *
-         * ⚠ **It only takes in ambient mode.** Sending `AsmId.NORMAL` while the device is
-         * in ANC is accepted and ignored — the restore after the test did exactly that and
-         * left the setting on, which a read-back caught and a trusted write would not have.
-         * Getting back required going through ambient. Hence the mode check below: this
-         * refuses rather than sending a frame that would be silently dropped.
+         * Focus on Voice: `AsmId`, byte 6 of the frame [write] sends. It only takes in
+         * ambient mode; in ANC the write is accepted and ignored, so the setter refuses
+         * instead.
          */
         fun readFocusOnVoice(t: Transport): Boolean? = current(t)?.focus
 
-        /**
-         * Voice guidance — the spoken prompts. ⚠ **Table 2**; see [SonyVoiceGuidance].
-         */
+        /** Voice guidance, the spoken prompts. Table 2; see [SonyVoiceGuidance]. */
         fun readVoiceGuidance(t: Transport): Boolean? =
             exchangeFramed(t, SonyVoiceGuidance.get(), SonyVoiceGuidance.RET)
                 ?.let(SonyVoiceGuidance::state)
 
         /**
-         * Its notify echoes the value, so this one is confirmable from its own reply —
-         * but [setVoiceGuidance] re-reads anyway, for the reason [setMultipoint] does.
-         *
-         * **Turning it ON can make the headphones speak.** That is the device doing what
-         * the setting is for, not a side effect to be suppressed; it is noted because it
-         * is the one write here that is audible to whoever is wearing them.
+         * The notify echoes the value; [setVoiceGuidance] still re-reads. Turning it on
+         * can make the headphones speak.
          */
         internal fun writeVoiceGuidance(t: Transport, on: Boolean): Boolean? =
             exchangeFramed(t, SonyVoiceGuidance.set(on), SonyVoiceGuidance.NOTIFY)
                 ?.let(SonyVoiceGuidance::state)
 
-        /** Write it, then establish from a real read what the device holds. */
+        /** Writes, then confirms with a read. */
         fun setVoiceGuidance(t: Transport, on: Boolean): Confirmation<Boolean> {
             writeVoiceGuidance(t, on)
             return confirm(on, readVoiceGuidance(t))
         }
 
         /**
-         * Focus on Voice **and** whether it can be set, from ONE read.
-         *
-         * ⚠ Both facts come out of the same `67 02 …` frame, so asking twice is a
-         * wasted round trip — and on this device a round trip is not free: every extra
-         * exchange is another chance for a volunteered notification to put the session
-         * one behind (#1107). The screen needs both, so the driver returns both.
+         * Focus on Voice and whether it can be set, from one `67 02` read: each extra
+         * exchange is another chance for a notification to put the session one behind.
          */
         fun readFocus(t: Transport): Focus {
             val asm = current(t) ?: return Focus(null, settable = false)
@@ -1043,8 +810,7 @@ object Drivers {
 
         fun setFocusOnVoice(t: Transport, on: Boolean): Confirmation<Boolean> {
             val before = current(t) ?: return Confirmation.Unverifiable
-            // ⚠ Noise cancelling engaged, or the whole effect off: this setting is not
-            // the one in play.
+            // Not in ambient mode: the setting has no effect.
             if (!before.ambient) {
                 return Confirmation.Contradicted(before.focus ?: return Confirmation.Unverifiable)
             }
@@ -1059,10 +825,9 @@ object Drivers {
             exchangeFramed(t, SonyPayload.table1(0x66, TYPE))?.let(Asm::of)
 
         /**
-         * `67 02 <NcAsmEffect> 02 <NcDualSingleValue> 01 <AsmId> <ambient 0-20>`, read once.
-         *
-         * ✅ Every byte is named: the `02 01` between are NcAsmSettingType.DUAL_SINGLE_OFF
-         * and AsmSettingType.LEVEL_ADJUSTMENT, and AsmId is Focus on Voice.
+         * `67 02 <NcAsmEffect> 02 <NcDualSingleValue> 01 <AsmId> <ambient 0-20>`. The
+         * `02` and `01` are NcAsmSettingType.DUAL_SINGLE_OFF and
+         * AsmSettingType.LEVEL_ADJUSTMENT.
          */
         private class Asm private constructor(
             private val body: ByteArray,
@@ -1073,7 +838,7 @@ object Drivers {
             /** NcDualSingleValue: anything but off is noise cancelling. */
             val noiseCancelling: Boolean get() = body[4] != 0x00.toByte()
 
-            /** The mode Focus on Voice can move in. */
+            /** The mode Focus on Voice works in. */
             val ambient: Boolean get() = on && !noiseCancelling
 
             val focus: Boolean?
@@ -1084,7 +849,7 @@ object Drivers {
                         else -> null
                     }
 
-            /** This state written back with only AsmId changed. */
+            /** This state with only AsmId changed, as a write. */
             fun withFocus(voice: Boolean): SonyPayload {
                 val want = body.copyOf()
                 want[0] = 0x68
@@ -1099,68 +864,38 @@ object Drivers {
         }
 
         /**
-         * The equaliser, decoded (`docs/sony-settings.md`).
-         *
-         * ✅ **Driven against the XM4**, read and write. The read
-         * returned `preset=a2, levels=[3, 0, 0, 2, 4, 6]`, byte-identical to what the
-         * vendor app's capture had shown the day it was decoded — the same answer by
-         * two independent routes. Presets `a1` and `a2` were each written and
-         * confirmed by read-back.
-         *
-         * Preset ids seen going past: `a0`, `a1`, `a2` — the Customs, one of which
-         * the owner had set to CLEAR BASS +3 and which read back as `0d` = +3 — and
-         * `16`, `17`. The XM4's menu holds more, and no frame enumerates them.
-         * `a1` reads flat.
+         * The equaliser (`docs/sony-settings.md`). Presets seen: `a0`, `a1`, `a2` (the
+         * Customs; `a1` reads flat), `16`, `17`. The menu has more, and no frame lists
+         * them.
          */
         override fun readEq(t: Transport): EqSetting? =
             exchangeFramed(t, SonyEq.get())?.let(SonyEq::state)
 
         /**
-         * The reply window holds **two** frames: the ack, then a `NTFY_PARAM`
-         * carrying the resulting state. [exchangeFramed] takes the last DATA frame,
-         * so the ack does not shadow it — and the state comes back for [setEq] to
-         * compare, which is the only thing that makes it evidence.
+         * The reply holds two frames, the ack and a `NTFY_PARAM` with the resulting
+         * state; [exchangeFramed] takes the last DATA frame, so this returns the state.
          */
         override fun writeEq(t: Transport, preset: Int): EqSetting? =
             exchangeFramed(t, SonyEq.set(preset))?.let(SonyEq::state)
 
         /**
-         * Move the band levels of the selected preset, and say whether they moved.
-         *
-         * **A levels write draws no state back — only an ack**, unlike [writeEq],
-         * whose notify carries the result. So the read is not an optional second
-         * opinion here, it is the only evidence there is, and Sony's own app does
-         * exactly the same thing: `58 01 ff …` then `56 01`, after every drag.
-         *
-         * Compares **levels, not preset**. The preset byte sent is `ff`, and the
-         * device goes on reporting the real slot — so a preset comparison would
-         * contradict every correct write.
-         *
-         * ✅ Driven against the XM4, down and back up.
+         * Sets the band levels of the selected preset. The reply is only an ack, so the
+         * read is the evidence (Sony's app also re-reads: `58 01 ff ...` then `56 01`).
+         * Compares levels only: the preset byte sent is `ff` and the device keeps
+         * reporting the real slot.
          */
         fun setEqLevels(t: Transport, levels: List<Int>): Confirmation<EqSetting> {
             exchangeFramed(t, SonyEq.setLevels(levels))
             return confirmBy(readEq(t)) { it.levels == levels }
         }
 
-        /**
-         * ⚠ The band table is **not** re-read per preset because it changes — it
-         * was byte-identical in all eleven captured replies. Sony Headphones Connect
-         * asks after every change; this asks when someone wants the axis.
-         */
+        /** The band table; it did not change across presets in any capture. */
         override fun bands(t: Transport): List<Int> =
             exchangeFramed(t, SonyEq.getBands())?.let(SonyEq::bands) ?: emptyList()
 
         /**
-         * Which presets THIS pair has, asked rather than assumed.
-         *
-         * ⚠ **Empty means "it would not say", not "it has none"** — a caller must fall
-         * back to what it already offers rather than emptying its menu.
-         *
-         * Goes through [exchangeFramed] like every other read here, and that is the
-         * point: the frame this decodes was first seen from a ONE-SHOT socket that then
-         * refused to repeat it, and a one-shot `56 01` on the same evening drew an
-         * unsolicited `a9` playback notification instead of an answer.
+         * Which presets this pair has. Empty means it would not say, not that it has
+         * none: callers keep their current menu.
          */
         fun readEqPresets(t: Transport): List<Int> =
             exchangeFramed(t, SonyEqCapability.get(), SonyEqCapability.RET)
@@ -1168,47 +903,36 @@ object Drivers {
                 ?: emptyList()
 
         /**
-         * Switch the pair off. ⚠ **Ends the session**; see [SonyPowerOff].
-         *
-         * Returns nothing because there is nothing to return: the link drops as the
-         * device acts. A caller that wants to know it worked should watch the radio,
-         * which is what the screen already does.
+         * Switches the pair off, ending the session ([SonyPowerOff]). Returns nothing:
+         * the link drops; callers watch the radio.
          */
         fun powerOff(t: Transport) {
             exchangeFramed(t, SonyPowerOff.off())
         }
 
-        /** The codec the link settled on. Read only — see [SonyCodec]. */
+        /** The codec the link settled on. Read only; see [SonyCodec]. */
         fun readCodec(t: Transport): String? =
             exchangeFramed(t, SonyCodec.get(), SonyCodec.RET)?.let(SonyCodec::state)
 
         fun readAutoOff(t: Transport): AutoOff? =
             exchangeFramed(t, SonyAutoOff.get())?.let(SonyAutoOff::state)
 
-        /**
-         * Its notify echoes the value set, so this one really is confirmable.
-         * ✅ Driven on hardware, both directions, and restored.
-         */
+        /** The notify echoes the value set, so this is confirmable from the reply. */
         internal fun writeAutoOff(t: Transport, mode: AutoOff): AutoOff? =
             exchangeFramed(t, SonyAutoOff.set(mode))?.let(SonyAutoOff::state)
 
-        /** Its notify, or a read when nothing came back. */
+        /** The notify, or a read when nothing came back. */
         fun setAutoOff(t: Transport, mode: AutoOff): Confirmation<AutoOff> =
             confirm(mode, writeAutoOff(t, mode) ?: readAutoOff(t))
 
         /**
-         * Speak-to-Chat's three detail settings, which travel as one frame.
-         *
-         * **`expect` names both `fb` and `fd`** because a write's own notify is a
-         * legitimate answer to a read that raced it. Leaving it out would take the last
-         * DATA frame in the window whatever it said — the defect that made a working
-         * DSEE write report as unconfirmable.
+         * Speak-to-Chat's three settings, one frame. Expects `fb` and `fd`: a write's
+         * notify is a valid answer to a read that raced it.
          */
         fun readChatDetail(t: Transport): ChatDetail? =
             exchangeFramed(t, SonyChatDetail.get(), SonyChatDetail.RET, SonyChatDetail.NOTIFY)
                 ?.let(SonyChatDetail::state)
 
-        /** ✅ Driven on hardware, all three fields, and restored. */
         internal fun writeChatDetail(t: Transport, detail: ChatDetail): ChatDetail? =
             exchangeFramed(
                 t,
@@ -1220,36 +944,29 @@ object Drivers {
         fun setChatDetail(t: Transport, detail: ChatDetail): Confirmation<ChatDetail> =
             confirm(detail, writeChatDetail(t, detail))
 
-        /** ✅ Driven on hardware, both directions, and restored. */
         fun readSoundQuality(t: Transport): SoundQuality? =
             exchangeFramed(t, SonySoundQuality.get())?.let(SonySoundQuality::state)
 
         internal fun writeSoundQuality(t: Transport, mode: SoundQuality): SoundQuality? =
             exchangeFramed(t, SonySoundQuality.set(mode))?.let(SonySoundQuality::state)
 
-        /** Its notify, or a read when nothing came back. */
+        /** The notify, or a read when nothing came back. */
         fun setSoundQuality(t: Transport, mode: SoundQuality): Confirmation<SoundQuality> =
             confirm(mode, writeSoundQuality(t, mode) ?: readSoundQuality(t))
 
         fun readButton(t: Transport): SonyButton.Action? =
             exchangeFramed(t, SonyButton.get())?.let(SonyButton::state)
 
-        /** What this pair will let its key be set to, from `f0 06`. */
+        /** The actions this pair allows on its key, from `f0 06`. */
         fun buttonPresets(t: Transport): List<SonyButton.Action> =
             exchangeFramed(t, SonyButton.capabilities(), SonyButton.RET_CAPABILITY)
                 ?.let(SonyButton::presets)
                 .orEmpty()
 
         /**
-         * Ask to change the key, and report **what the device said back**.
-         *
-         * ✅ The write commits only once the device's alert is answered, and the device
-         * raises no alert unless [SonyButton.subscribeAlerts] was sent first — that was
-         * #965, open eight days. So this subscribes, writes, and hands the question back
-         * rather than deciding it: see [ButtonWrite.Asks].
-         *
-         * ⚠ **The alert fires only on a REAL change.** Writing the value already set
-         * draws nothing at all, which is [ButtonWrite.Unchanged] and not a failure.
+         * Asks to change the key and returns what the device said. The device only
+         * raises its confirmation alert after [SonyButton.subscribeAlerts], and only for
+         * a real change: writing the current value draws nothing ([ButtonWrite.Unchanged]).
          */
         fun beginButtonWrite(t: Transport, action: SonyButton.Action): ButtonWrite {
             t.send(frame(SonyButton.subscribeAlerts()))
@@ -1264,15 +981,10 @@ object Drivers {
         }
 
         /**
-         * Answer the device's question.
-         *
-         * ⚠ **A yes KILLS THE LINK, and that is the success path.** The XM4 commits and
-         * reconnects at once, so this write throws or reports a broken pipe while its
-         * bytes land. The exception is swallowed for exactly that reason — measured,
-         * both answers. **The caller must reopen and re-read to learn the
-         * outcome; nothing here can tell it.**
-         *
-         * A no is orderly: no disconnect, an `f9` echo, and the value unchanged.
+         * Answers the device's question. A yes commits and drops the link at once, so
+         * the send fails while succeeding; the exception is ignored. The caller must
+         * reconnect and re-read to learn the outcome. A no is orderly: an `f9` echo and
+         * no change.
          */
         fun answerButtonAlert(t: Transport, yes: Boolean) {
             runCatching {
@@ -1281,12 +993,8 @@ object Drivers {
         }
 
         /**
-         * The three on/off settings whose **reads** were confirmed
-         * against both the XM4 and Sound Connect's own screens — see [SonySwitch].
-         *
-         * ⚠ **The writes had not been driven when this was written.** Each returns the
-         * device's echo so [setSwitch] can compare it against a real read, exactly as
-         * the multipoint path does, because a Sony reply is not a result.
+         * The on/off settings in [SonySwitch] (reads confirmed against the XM4 and
+         * Sound Connect). The write returns the echo; [setSwitch] confirms with a read.
          */
         fun readSwitch(t: Transport, switch: SonySwitch): Boolean? =
             exchangeFramed(t, switch.get(), *switch.answers)?.let(switch::state)
@@ -1295,12 +1003,8 @@ object Drivers {
             exchangeFramed(t, switch.set(on), *switch.answers)?.let(switch::state)
 
         /**
-         * Write it, read it back, and say which happened.
-         *
-         * ⚠ **The read is not skipped when the echo already agrees.** [SonyButton] is
-         * the reason: that write is acked, echoes nothing, and does not take — a driver
-         * that reported success from a reply would call it confirmed. So the echo is
-         * only ever a fallback for "nothing came back", never the evidence.
+         * Writes, reads back, and reports which happened. The read is never skipped:
+         * some writes are acked and do not take ([SonyButton]).
          */
         fun setSwitch(t: Transport, switch: SonySwitch, on: Boolean): Confirmation<Boolean> {
             writeSwitch(t, switch, on)
@@ -1310,31 +1014,10 @@ object Drivers {
         }
 
         /**
-         * Consume and acknowledge whatever the write left in flight.
-         *
-         * ⚠ **A write on this device emits more than its own answer.** Changing DSEE
-         * draws an `e9` NTFY_PARAM *and* a `17` COMMON_NTFY_UPSCALING_EFFECT, and the
-         * second commonly arrives after the confirming read has finished. It then sits
-         * in the socket waiting for the next request — and the next request, on the
-         * settings path, is a nine-read refresh whose FIRST exchange collects it.
-         *
-         * **This did NOT fix the symptom it was written for, and is kept on its own
-         * merits.** The symptom: one tap leaves the XM4 on, the switch drawn on, and the
-         * row's own label reading "off". It was reproduced again *with* this in place,
-         * in a clean run with nothing else touching the channel — so a leftover frame on
-         * the socket is **not** the explanation, or not the whole one. See #1107.
-         *
-         * What it is still worth: acknowledging a DATA frame is required whether or not
-         * anybody wanted its contents, and leaving one unacked is the defect that put
-         * sessions permanently one behind. Retiring them politely is correct in itself.
-         *
-         * **This belongs to the driver and not to [Transport].** A transport that
-         * dropped pending bytes would discard Sony DATA frames without acknowledging
-         * them, which is the very thing that put sessions permanently one behind. Only
-         * something that can parse a frame can retire one politely.
-         *
-         * Bounded, and silent about what it finds: these frames are real state, but
-         * nothing here is asking a question, so there is nobody to hand an answer to.
+         * Acks whatever the write left in flight. A write can emit more than its answer
+         * (DSEE draws an `e9` NTFY_PARAM and a late `17` upscaling notify), and an unacked
+         * DATA frame stalls the stop-and-wait device. It belongs in the driver because
+         * only the driver can parse frames to ack them. Bounded; contents are discarded.
          */
         private fun settle(t: Transport) {
             repeat(EXTRA_READS) {
@@ -1347,7 +1030,7 @@ object Drivers {
             }
         }
 
-        /** ✅ Confirmed against Sound Connect's own card — see [SonyBattery]. */
+        /** See [SonyBattery]. */
         fun readBattery(t: Transport): Battery? =
             exchangeFramed(t, SonyBattery.get(), SonyBattery.RET, SonyBattery.NOTIFY)
                 ?.let(SonyBattery::state)
@@ -1356,34 +1039,22 @@ object Drivers {
             exchangeFramed(t, SonyMultipoint.get())?.let(SonyMultipoint::state)
 
         /**
-         * Returns nothing on purpose. The reply to this write is a notification
-         * about a *different* parameter, so handing it back would invite exactly the
-         * comparison it cannot support — see [SonyMultipoint].
+         * Returns nothing: the reply is a notification about a different parameter, so
+         * it cannot confirm this one ([SonyMultipoint]).
          */
         override fun writeMultipoint(t: Transport, on: Boolean) {
             exchangeFramed(t, SonyMultipoint.set(on))
         }
 
         /**
-         * Send one framed payload, ack the device's answer, return its payload.
+         * Sends one framed payload, acks the answer, and returns its payload.
          *
-         * ⚠ **[expect] is which command bytes would actually answer this request**, and
-         * without it the last DATA frame in the window is taken whatever it says. That
-         * is not a hypothetical: driving `e8 02 00 01` made the XM4 emit
-         * `17` COMMON_NTFY_UPSCALING_EFFECT *as well as* its `e9` NTFY_PARAM, and the
-         * `17` landed in the next read's window. The read returned it, [SonySwitch.state]
-         * rightly refused to decode it, and the write — **which had worked** — was
-         * reported as unverifiable.
-         *
-         * **This narrows the wrong answer to no answer; it does not resynchronise.**
-         * When the extra notification arrives *before* the real reply, every subsequent
-         * exchange in that session is one window behind — measured on Speak-to-Chat,
-         * where six consecutive exchanges each returned the previous one's answer. The
-         * cause is stop-and-wait acking, see below; this only limits the damage.
-         *
-         * Callers that pass nothing keep the old behaviour. The ANC, EQ and multipoint
-         * paths were driven and confirmed against hardware with it, and changing what
-         * they select is not free just because it looks safer.
+         * [expect] lists the command bytes that answer this request; without it the last
+         * DATA frame is taken whatever it is (a stray `17` notify once read as the answer
+         * to a working write). This turns a wrong answer into no answer; it does not
+         * resynchronise a session that has fallen one behind. Callers passing nothing
+         * keep the original behaviour, which the ANC, EQ and multipoint paths were
+         * tested with.
          */
         private fun exchangeFramed(
             t: Transport,
@@ -1391,7 +1062,7 @@ object Drivers {
             vararg expect: Byte,
         ): ByteArray? = exchangeOn(t, payload, expect.toList())
 
-        /** [payload] framed for its own table, with this session's next sequence bit. */
+        /** [payload] framed for its table, with the next sequence bit. */
         private fun frame(payload: SonyPayload): OutFrame =
             SonyFrame.encode(payload.type, nextSeq(), payload.bytes)
 
@@ -1401,11 +1072,9 @@ object Drivers {
             expect: List<Byte>,
         ): ByteArray? {
             val type = payload.type
-            // ⚠ **Every DATA frame is acked, and acked WHILE THE WINDOW IS OPEN.** The
-            // XM4 is stop-and-wait, so acking after the window returns is what made a
-            // single volunteered notification displace every later reply — see
-            // [Transport.exchange]. This is the fix for #1107; [EXTRA_READS] below is
-            // now the fallback rather than the cure.
+            // Ack every DATA frame while the window is still open: the XM4 is
+            // stop-and-wait, and acking afterwards let one volunteered notification
+            // push every later reply one window behind ([Transport.exchange]).
             var got = t.exchange(frame(payload), ::acks)
             var rounds = 0
             while (true) {
@@ -1417,10 +1086,7 @@ object Drivers {
                         frames.lastOrNull { it.payload.firstOrNull() in expect }
                     }
                 if (answer != null) return answer.payload
-                // Bounded, and small. Nothing here waits for a device to become
-                // agreeable — this covers "the answer was behind one volunteered
-                // frame", which is what was measured. A caller that gets null still
-                // reports honestly rather than retrying forever.
+                // Bounded: covers an answer behind one volunteered frame.
                 if (expect.isEmpty() || rounds++ >= EXTRA_READS) return null
                 got = t.receive()
                 if (got.isEmpty()) return null
@@ -1428,23 +1094,16 @@ object Drivers {
         }
 
         /**
-         * One ack per DATA frame in [got], in order.
-         *
-         * ⚠ **Order and completeness matter, not just the count.** A transport sends
-         * only the tail it has not sent yet, so dropping a frame here would shift every
-         * later ack onto the wrong sequence number.
+         * One ack per DATA frame in [got], in order: the transport sends only the acks it
+         * has not sent yet, so a missing one would shift the rest.
          */
         private fun acks(got: ByteArray): List<OutFrame> =
             SonyFrame.decodeAll(got).mapNotNull(::ackFor)
 
         /**
-         * The ack a received DATA frame expects: type 01, sequence inverted.
-         *
-         * ⚠ **Both tables, deliberately.** The device is stop-and-wait and it withholds
-         * its next frame until the current one is acknowledged — so acking only `0c`
-         * would leave any table-2 notification unacked and wedge the session from that
-         * point on. What table a frame belongs to is the caller's question, not the
-         * transport's.
+         * The ack a DATA frame expects: type 01, sequence inverted. Both tables: the
+         * device withholds its next frame until the current one is acked, so an unacked
+         * table-2 notify would stall the session.
          */
         private fun ackFor(frame: SonyFrame.Frame): OutFrame? =
             if (frame.type != SonyFrame.TYPE_DATA_MDR &&
@@ -1461,16 +1120,12 @@ object Drivers {
     }
 
     /**
-     * JLab JBuds Sport ANC 4, on plain SPP — the channel that looked dead because
-     * it only ever emitted an unsolicited broadcast.
+     * JLab JBuds Sport ANC 4, on plain SPP. Its `47` reply is not a success signal
+     * (a nonexistent mode draws the same), so [read] confirms.
      *
-     * ⚠ **Its `47` reply is not a success signal** — a mode that does not exist draws
-     * the identical one — so confirmation comes from [read], never from the reply.
-     *
-     * **"The vendor app tracks the mode locally" is false, and testable in minutes**:
-     * set a mode from here, launch `com.jlab.app` cold, and its UI draws the mode the
-     * device is actually in, both ways round. That is how the read was found, and it is
-     * the method to reach for whenever a device is believed to have none.
+     * The vendor app reads the mode from the device: set it here, cold-start
+     * `com.jlab.app`, and it shows the new mode. A quick way to tell whether a device
+     * has a read.
      */
     object JLabQcy :
         AncDriver,
@@ -1481,24 +1136,13 @@ object Drivers {
         override val modes = table.modes
 
         /**
-         * `c0 ff 00 44 00 00 01 00 04` → `00 ff 01 45 03 00 <mode> <a> <b> 00 <sum> 00`.
+         * `c0 ff 00 44 00 00 01 00 04` -> `00 ff 01 45 03 00 <mode> <a> <b> 00 <sum> 00`.
          *
-         * ⚠ **The mode is the SEVENTH byte of the REPLY**, counted from wherever the
-         * reply begins — see below — and the two after it are not constant: they read
-         * `04 04` in either ANC mode and `00 00` when ANC is off, so a decoder keying on
-         * them would be reading something else's field.
-         *
-         * **The reply does not reliably start at `r[3]`, and testing that offset
-         * drops it.** The first read after an idle link can answer ~20 ms after its own
-         * window closes: this read then gets nothing, the NEXT one gets `45`, and the
-         * card says "could not read it" while the device answered perfectly. [ask] and
-         * [JLabFrame.replyTo] find the reply wherever it landed and ask again when the
-         * window closed empty.
-         *
-         * The reply's checksum does not follow the requests' sum-mod-256 rule, and has
-         * no rule of its own that anyone here has found: seven reply commands come out
-         * exactly 2 less than that sum and five close at no offset at all. So it stays
-         * unchecked, and it cannot delimit a reply either.
+         * The mode is the seventh byte of the reply, wherever the reply starts: after an
+         * idle link it can arrive after its window and land in the next read, so [ask]
+         * and [JLabFrame.replyTo] search for it. `<a> <b>` vary (`04 04` with ANC on,
+         * `00 00` off). The reply checksum follows no rule found so far, so it is not
+         * checked.
          */
         override fun read(t: Transport): AncMode? =
             ask(t, JLabFrame.read(0x44)) { r ->
@@ -1506,39 +1150,21 @@ object Drivers {
             }
 
         /**
-         * **`00` is Off, and that is now measured rather than assumed.** It was
-         * written down as "untested" for as long as there was no read to check it
-         * with; with [read] in hand it was driven and read back, and the whole
-         * payload came back `00 00 00`. The trailing `04 04` is still sent for
-         * Off, because that is what was driven — the device normalises it.
+         * `00` is Off (tested). The trailing `04 04` is sent for every mode; the device normalises
+         * it.
          */
         override fun write(t: Transport, mode: AncMode) {
             val m = table.byte(mode)
             t.exchange(JLabFrame.request(0x46, m, 0x04, 0x04))
         }
 
-        /**
-         * **One implementation, in [JLabFrame]**, which is where the framing is
-         * documented. This stayed as a name here because the ANC read and write above
-         * were written against it before the rest of the protocol was decoded.
-         */
+        /** The framing lives in [JLabFrame]; this name stays for the ANC code above. */
         fun checksummed(body: ByteArray): OutFrame = JLabFrame.checksummed(body)
 
         /**
-         * Ask, and read again if the window closed before the answer arrived.
-         *
-         * ⚠ **Both halves are measured, not defensive.** Once, the first read
-         * after an idle link took 420 ms against a window of about 400: `44`'s window
-         * closed empty and `76` was handed `45`, after which every read ran one behind.
-         * [JLabFrame.replyTo] scanning the buffer fixes the second half; this retry fixes
-         * the first, because a window that closed empty has nothing to scan.
-         *
-         * **One extra read, not a loop.** [Transport.receive] returning empty is an
-         * ordinary outcome and its own doc says a caller must bound its retries — so this
-         * gives the device exactly one more chance and then reports failure honestly.
-         *
-         * It also drains the `31` battery frame the device broadcasts every ten
-         * seconds unasked, which is the other thing that can be sitting in a window.
+         * Asks, and reads once more if the window closed empty (a first read after an
+         * idle link took 420 ms against a ~400 ms window). One retry, not a loop. Also
+         * drains the `31` battery frame the device broadcasts every ten seconds.
          */
         private fun <T> ask(t: Transport, request: OutFrame, decode: (ByteArray) -> T?): T? =
             decode(t.exchange(request)) ?: decode(t.receive())
@@ -1551,9 +1177,8 @@ object Drivers {
             ask(t, JLabSpatialMode.get(), JLabSpatialMode::state)
 
         /**
-         * ⚠ **Two writes, and either can land without the other**: the JLab has no frame
-         * carrying both, so each is read back on its own and a half-applied edit comes
-         * back as a mismatch. Switch first, so the mode is the last word.
+         * Two writes, and either can land alone (no frame carries both); each is read
+         * back, so a half-applied edit shows as a mismatch. Switch first, mode last.
          */
         override fun setSpatial(t: Transport, v: Spatial): Confirmation<Spatial> {
             val on = writeSpatial(t, v.on)
@@ -1561,22 +1186,13 @@ object Drivers {
             return confirm(v, if (on == null || mode == null) null else Spatial(on, mode))
         }
 
-        /**
-         * ⚠ **Re-reads rather than trusting the reply.** `74` is answered by `75`, which
-         * echoes the value that was sent — so it says what was asked for, not what the
-         * device did. The JLab already burned this repo once on exactly that: a mode of
-         * `03` drew an identical `47` and changed nothing.
-         */
+        /** Re-reads: `75` echoes the value sent, not the device's state. */
         internal fun writeSpatial(t: Transport, on: Boolean): Boolean? {
             t.exchange(JLabSpatial.set(on))
             return readSpatial(t)
         }
 
-        /**
-         * Re-reads, and here the reply is worse than an echo: `52`'s answer `53` came
-         * back **`01` for both** the Music and the Movie write, so it is a bare
-         * acknowledgement carrying no state at all.
-         */
+        /** Re-reads: `53` answers `01` for every mode, carrying no state. */
         internal fun writeSpatialMode(t: Transport, mode: SpatialMode): SpatialMode? {
             val frame = JLabSpatialMode.set(mode) ?: return null
             t.exchange(frame)
@@ -1585,19 +1201,13 @@ object Drivers {
 
         fun readEq(t: Transport): JLabCurve? = ask(t, JLabEq.get(), JLabEq::state)
 
-        /**
-         * The four stored curves. **This came back** — it was deleted as
-         * unreferenced when the EQ was read-only, and the writer is what gives it a
-         * caller: the card cannot offer a preset without knowing the curve to send for it.
-         */
+        /** The four stored curves, needed to send a preset's curve. */
         fun readEqPresets(t: Transport): List<List<Int>>? =
             ask(t, JLabEq.presets(), JLabEq::allPresets)
 
         /**
-         * ⚠ **Can RAISE band levels.** Writable at the user's explicit request.
-         *
-         * Re-reads: `4b` came back with preset `01` and a flat curve after a write of
-         * preset `03`, so it reports neither the request nor the state.
+         * Can raise band levels. Re-reads: `4b` reports neither the request nor the
+         * state.
          */
         fun setEq(t: Transport, curve: JLabCurve): Confirmation<JLabCurve> {
             val frame = JLabEq.set(curve.preset, curve.levels) ?: return Confirmation.Unverifiable
@@ -1608,11 +1218,7 @@ object Drivers {
         fun readSafeHearing(t: Transport): JLabSafeHearing.Level? =
             ask(t, JLabSafeHearing.get(), JLabSafeHearing::state)
 
-        /**
-         * ⚠ **Re-reads, because `69` is an ack and not the state** — it answered `01` for
-         * every level written. Believing it would report success for a write the device
-         * declined, which is the mistake the JLab's `47` already cost this repo once.
-         */
+        /** Re-reads: `69` answers `01` for every level. */
         fun setSafeHearing(
             t: Transport,
             level: JLabSafeHearing.Level,

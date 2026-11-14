@@ -34,7 +34,7 @@ class WireCodesTest {
 
     @Test
     fun `voice prompt languages`() {
-        // 00 UK and 01 US are one bit apart; this unit reads 01, "English (U.S.)".
+        // 00 is UK and 01 US English; this unit reads 01, "English (U.S.)".
         val on = BoseWrites.voicePrompts(0x00, on = false, BoseVoicePromptLanguage.US_ENGLISH)
         assertEquals(0x01.toByte(), on.bytes.last())
         val codes =

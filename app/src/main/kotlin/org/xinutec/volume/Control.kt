@@ -26,19 +26,15 @@ class Session(
 ) : Closeable by transport
 
 /**
- * Getting from "a bonded device" to "a driver on an open channel".
- *
- * This is the only place that knows both halves, and it is in `:app` because every
- * step of it is I/O. What it must *decide* — which driver, which route — is in
- * `:protocol` and tested there.
+ * From a bonded device to a driver on an open channel. All I/O; the decisions (which
+ * driver, which route) are in `:protocol` and tested there.
  */
 object Control {
     /**
-     * Connect to [bonded] and return a driven session, or null with a reason logged.
+     * Connects to [bonded] and returns a driven session, or null with a reason logged.
      *
-     * @param resolveLe how to find a GATT device's current LE address. Injected
-     *   rather than called directly so this stays testable-ish and because the scan
-     *   is slow enough that a caller may want to reuse a result.
+     * @param resolveLe finds a GATT device's current LE address; injected so a caller can
+     *   reuse a slow scan's result.
      */
     fun connect(
         context: Context,
@@ -49,18 +45,15 @@ object Control {
         resolveLe: (model: String, advertises: String) -> BluetoothDevice?,
         onNote: (String) -> Unit = {},
         /**
-         * Called when the failure is a property of the DEVICE rather than of this
-         * attempt — see `DeviceState.NoControl`. Separate from [onNote] because the
-         * note channel also carries progress, so the caller would otherwise have to
-         * match on a sentence to learn whether retrying is worth offering.
+         * Called when the failure is a property of the device, not this attempt
+         * (`DeviceState.NoControl`); separate from [onNote], which also carries progress.
          */
         onNoControl: () -> Unit = {},
     ): Session? {
         val known = Registry.fromAdvertisement(name, uuids)
         if (known != null) return open(context, adapter, bonded, known, resolveLe, onNote)
 
-        // Nothing in the record settles it. If it offers SPP it may still be a Bose
-        // whose owner renamed it — ask, with a read, rather than guess.
+        // Nothing in the record settles it. With SPP it may be a renamed Bose: ask with a read.
         if (Channels.SPP !in uuids.map { it.lowercase() }) {
             onNote("no known control channel on '$name'")
             return null
@@ -74,10 +67,8 @@ object Control {
                 }
         val identity = Registry.identifyBose(t)
         if (identity !is BoseIdentity.Known) {
-            // ⚠ **Silence and a wrong answer are different facts**, and one sentence
-            // used to cover both — see [BoseIdentity]. The device that provoked the
-            // split answers nothing ever, and reading "it answered" under it was
-            // enough to briefly reopen a settled question.
+            // Silence and an unexpected answer are different ([BoseIdentity]); only silence
+            // means no control channel.
             if (identity is BoseIdentity.Silent) onNoControl()
             onNote(
                 when (identity) {
@@ -98,8 +89,8 @@ object Control {
             return null
         }
         val driver = identity.driver
-        // ⚠ Only now is it known to be a Bose, so only now can its terminator be
-        // adopted — see RfcommTransport.endsWith.
+        // Only now is it known to be Bose, so only now can its terminator be set
+        // (RfcommTransport.endsWith).
         t.endsWith(BoseFrame::terminates)
         val model = identity.model
         onNote("identified by read: Bose $model")
@@ -125,20 +116,10 @@ object Control {
     ): Session? =
         when (val r = h.route) {
             is Route.Rfcomm -> {
-                // ⚠ The early-stop rule is BOSE'S, so it is passed only on Bose's
-                // channel. The JLab speaks BES over this same SPP uuid, and its framing
-                // has no operator byte to read a terminator out of — handing it Bose's
-                // rule would end its reads on a coincidence.
-                //
-                // **This once asked for `Drivers.BoseQc35`, and an `object`
-                // matches only itself** — so a QC45 got no terminator and waited out the
-                // quiet timer on every single exchange. It was invisible on the hardware
-                // here because both of these headphones are renamed: a renamed device
-                // falls through to `connect`'s identify-by-read path, which sets the rule
-                // unconditionally. Only a QC45 with its factory name reached this line.
-                //
-                // Asking what the driver SPEAKS rather than which model it is also means
-                // a third Bose arrives with the rule already attached.
+                // The early-stop rule is Bose's, so only for drivers that speak Bose: the JLab uses
+                // the same SPP UUID and has no operator byte to end on. Checked by protocol, not by
+                // model, so every Bose model gets it (matching on `Drivers.BoseQc35` once left the
+                // QC45 waiting out the timer on every exchange).
                 val ends =
                     if (r.uuid.equals(Channels.SPP, ignoreCase = true) &&
                         h.driver is BoseSettingsDriver
@@ -164,9 +145,9 @@ object Control {
             }
 
             is Route.Gatt -> {
-                // ⚠ The bonded BR/EDR device is the wrong object here: this one is
-                // reached over LE at an address that rotates, so it must be scanned
-                // for and connected through the scanner's own device.
+                // Not the bonded BR/EDR device: this one is reached over LE at a rotating address,
+                // so
+                // connect through the scanner's own device object.
                 val le = resolveLe(h.model, r.advertises)
                 if (le == null) {
                     onNote("${h.model}: not advertising right now")

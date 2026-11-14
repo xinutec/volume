@@ -22,16 +22,12 @@ dependencyResolutionManagement {
 
 rootProject.name = "volume"
 
-// Two modules, split by what a JVM can run.
+// Two modules, split at I/O.
 //
-// :protocol is every byte of the vendor wire formats — and the thoth HTTP contract
-// for the Mac's audio — and has NO Android dependency, so all of it is testable with
-// `./gradlew :protocol:test`: no phone, no adb, no pairing, no network. :app is the
-// parts that genuinely need a device: RFCOMM sockets, GATT, LE scanning, HTTP,
-// permissions, UI.
-//
-// The line is drawn at I/O, not at "app vs library": the transport INTERFACE lives
-// in :protocol and only its implementations are in :app, which is what lets a
-// recorded session be replayed against the real driver code off-device.
+// :protocol holds the vendor wire formats and the thoth HTTP contract with no Android
+// dependency, so `./gradlew :protocol:test` needs no phone, adb, pairing or network. It
+// also holds the transport interface, so recorded sessions replay against the real
+// drivers. :app holds what needs a device: RFCOMM, GATT, LE scanning, HTTP, permissions,
+// UI.
 include(":protocol")
 include(":app")

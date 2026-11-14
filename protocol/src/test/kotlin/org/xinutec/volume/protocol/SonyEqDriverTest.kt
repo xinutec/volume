@@ -5,25 +5,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The Sony EQ driver, replayed against **whole framed exchanges** from the
- * Headphones Connect capture — `3e … 3c` and all, checksums included, copied out of
- * `tshark` rather than assembled here.
- *
- * ⚠ **This driver has never spoken to a headphone.** Every byte below is Sony
- * Headphones Connect's, and the tests prove the driver would say the same thing —
- * not that the XM4 answers it. That is still ahead, and needs the hardware.
+ * The Sony EQ driver, replayed against whole framed exchanges from the Headphones Connect
+ * capture (`3e ... 3c`, checksums included, from `tshark`).
  */
 class SonyEqDriverTest {
-    /** Fresh per test: the sequence bit is per instance and alternates. */
+    /** Fresh per test: the sequence bit is per instance. */
     private val sony = Drivers.SonyXm4()
 
     /**
-     * 10:58:21, the app's own read on connecting. This is the frame that turns
-     * `56`/`57` from a prediction off the SDK's blocks-of-ten into a measurement.
-     *
-     * And the independent check on the whole decode: the owner had the XM4 on a
-     * Custom with CLEAR BASS at **+3**, and the first level here is `0d` — 13, minus
-     * the offset of ten. The reading was not taken from this frame.
+     * 10:58:21, the app's read on connecting. The owner had CLEAR BASS at +3, and the first
+     * level is `0d` (13 minus the offset of 10), a check independent of this frame.
      */
     @Test
     fun `the read is the frame the vendor app sends, and CLEAR BASS is the first level`() {
@@ -39,9 +30,8 @@ class SonyEqDriverTest {
     }
 
     /**
-     * 11:01:40. ⚠ Two frames arrive in one window — the ack `3e 01 01 …` first, then
-     * the notify. A driver that took the first DATA-looking thing gets the ack, whose
-     * payload is empty, and reports the device as silent.
+     * 11:01:40: the ack `3e 01 01 ...` and then the notify arrive in one window; taking the
+     * first frame would return the empty ack.
      */
     @Test
     fun `a preset write is answered by an ack and then the resulting state`() {
@@ -56,7 +46,7 @@ class SonyEqDriverTest {
         assertEquals(listOf(0, 0, 0, 0, 0, 0), after.levels)
     }
 
-    /** ⚠ The device's DATA frame must be acked, or the session stops answering. */
+    /** The device's DATA frame is acked, or the session stops answering. */
     @Test
     fun `the driver acks the notify it received`() {
         val t =
@@ -66,16 +56,11 @@ class SonyEqDriverTest {
                     "3e 0c 01 00 00 00 0a 59 01 a1 06 0a 0a 0a 0a 0a 0a 54 3c",
             )
         sony.writeEq(t, 0xa1)
-        // Type 01, sequence inverted from the frame acked — exactly what the app sent
-        // back at 11:01:41.294.
+        // Type 01, sequence inverted: what the app sent back at 11:01:41.294.
         assertEquals("3e 01 00 00 00 00 00 01 3c", t.sent.last())
     }
 
-    /**
-     * ⚠ **The write's own reply is enough, and asking again would be a second round
-     * trip for an answer already given.** It counts as evidence only because the
-     * preset is compared — see the contradicted case below.
-     */
+    /** The write's reply is the state, so no second read; the preset is compared. */
     @Test
     fun `a preset that reads back as itself is confirmed, in one exchange`() {
         val t =
@@ -88,11 +73,7 @@ class SonyEqDriverTest {
         t.assertDrained()
     }
 
-    /**
-     * The same real frames, asked for a preset they do not carry. ⚠ This is the case
-     * that a reply-means-success reading gets wrong: the device answered, promptly,
-     * with a full and perfectly well-formed state — for the preset it already had.
-     */
+    /** The same frames, for a preset they do not carry: the device answered with the one it had. */
     @Test
     fun `a device that answers with a different preset contradicts the write`() {
         val t =
@@ -105,10 +86,7 @@ class SonyEqDriverTest {
         assertEquals(Confirmation.Contradicted(EqSetting(0xa1, List(6) { 0 })), c)
     }
 
-    /**
-     * 11:01:59, a preset that is not flat. ⚠ Raw `00 0e 0d 0b 0c 00` is not a
-     * plausible dB curve; minus ten it is, which is what pins the offset.
-     */
+    /** 11:01:59, a preset that is not flat: raw `00 0e 0d 0b 0c 00` minus ten. */
     @Test
     fun `a preset with a curve comes back as dB`() {
         val t =
@@ -124,11 +102,9 @@ class SonyEqDriverTest {
     }
 
     /**
-     * 11:01:40–41, the app's real sequence: set a preset, then ask for the band
-     * table. **Both sent frames are verbatim from the capture**, which is only
-     * possible because the sequence bit lands where the app's did — `00` then `01`.
-     * Had the driver's counter been per subsystem rather than per session, the second
-     * frame would not match, and on the device it would have been discarded silently.
+     * 11:01:40-41, the app's sequence: set a preset, then ask for the band table. Both sent
+     * frames match the capture because the sequence bit goes `00` then `01`, as the app's
+     * did.
      */
     @Test
     fun `a preset change followed by the band table is the app's own sequence`() {
@@ -142,16 +118,12 @@ class SonyEqDriverTest {
                     "01 18 9c 01 3d 2e 80 54 3c",
             )
         assertEquals(0xa1, sony.writeEq(t, 0xa1)!!.preset)
-        // ⚠ 16000, not 15662 — the 3d 2e in that frame is an escaped 3e.
+        // 16000, not 15662: the 3d 2e is an escaped 3e.
         assertEquals(listOf(400, 1000, 2500, 6300, 16000), sony.bands(t))
         t.assertDrained()
     }
 
-    /**
-     * A bare ACK is what an EQ read draws outside a session — the same failure that
-     * made `66 02` look like "this device has no ANC". It must decode to nothing
-     * rather than to an empty or default setting.
-     */
+    /** A bare ACK (what a read outside a session draws) decodes to nothing. */
     @Test
     fun `an ack alone is not a state`() {
         val t = Replay("3e 0c 00 00 00 00 02 56 01 65 3c" to "3e 01 01 00 00 00 00 02 3c")
@@ -159,11 +131,8 @@ class SonyEqDriverTest {
     }
 
     /**
-     * ⚠ **One driver, one counter, both subsystems.** The EQ shares the ANC path's
-     * sequence bit because they share the session, so an EQ read straight after an
-     * ANC read must not repeat it. Getting this per subsystem would look fine here
-     * and be dropped silently by the device — and a dropped read reports as "this
-     * headphone has no EQ", which is a thing some headphones truthfully say.
+     * One counter for the whole session: an EQ read right after an ANC read must not repeat
+     * its sequence bit, or the device drops it silently.
      */
     @Test
     fun `the sequence bit is per session, not per subsystem`() {

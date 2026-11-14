@@ -4,11 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Every BES request this repo builds, byte for byte.
- *
- * **Pinned from the builders as they stood before the codec computed lengths**, so
- * a builder moved onto [Bes] cannot change a byte unnoticed. These are the frames the
- * JBLs were driven with; `bes-frames.txt` holds them, one `name=hex` per line.
+ * Every BES request this repo builds, byte for byte, as pinned before the codec computed
+ * lengths: the frames the JBLs were driven with. `bes-frames.txt` holds them, one
+ * `name=hex` per line.
  */
 class BesFramesPinnedTest {
     @Test
