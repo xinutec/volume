@@ -78,10 +78,17 @@ object Rcsp {
  * are named so [Hazards] can refuse them.
  */
 object RcspCommand {
-    // Reads: none changes state.
+    // Reads: none changes state. Named for a first exchange, so unwired by design.
+    // dev-lint: allow-unreferenced a read named for the first exchange, see the KDoc
     const val GET_TARGET_FEATURE_MAP = 0x02
+
+    // dev-lint: allow-test-only a read named for the first exchange, see the KDoc
     const val GET_TARGET_INFO = 0x03
+
+    // dev-lint: allow-test-only a read named for the first exchange, see the KDoc
     const val GET_SYS_INFO = 0x07
+
+    // dev-lint: allow-unreferenced a read named for the first exchange, see the KDoc
     const val GET_DEVICE_CONFIG_INFO = 0xd9
 
     // Destructive; see [Hazards].

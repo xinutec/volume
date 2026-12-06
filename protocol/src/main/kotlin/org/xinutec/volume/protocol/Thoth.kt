@@ -206,10 +206,6 @@ data class ThothScreen(
                 else -> null
             }
 
-    /** Nothing came back, so nothing about the Mac is known. */
-    val blank: Boolean
-        get() = trouble != null
-
     companion object {
         fun looking(host: String) =
             ThothScreen(host, ThothReach.LOOKING, null, emptyList(), null, emptyList())

@@ -296,7 +296,6 @@ class ThothTest {
     @Test
     fun `a live screen has controls to draw`() {
         assertNull(live().trouble)
-        assertFalse(live().blank)
     }
 
     @Test
@@ -313,7 +312,6 @@ class ThothTest {
             "Reached ${THOTH_DEFAULT_HOST}, but it did not describe its speakers",
             s.trouble,
         )
-        assertTrue(s.blank)
     }
 
     // ---- odds and ends -----------------------------------------------------

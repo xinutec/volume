@@ -165,8 +165,12 @@ object BoseEq {
     fun setAll(bands: BoseBands): List<OutFrame> =
         listOf(set(TREBLE, bands.treble), set(MID, bands.mid), set(BASS, bands.bass))
 
+    // dev-lint: allow-test-only the vendor's preset, pinned by its capture; no button yet
+
     /** What Bose Music sends for its "Bass Boost" button. */
     val BASS_BOOST = BoseBands(bass = 8, mid = 0, treble = 0)
+
+    // dev-lint: allow-test-only the vendor's preset, pinned by its capture; no button yet
 
     /** What it sends for "Treble Boost": +6, not +8. */
     val TREBLE_BOOST = BoseBands(bass = 0, mid = 0, treble = 6)

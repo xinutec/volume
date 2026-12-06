@@ -204,6 +204,8 @@ object JLabEq {
     const val ASK_PRESETS: Byte = 0x70
     const val REPLY_PRESETS: Byte = 0x71
 
+    // dev-lint: allow-test-only the vendor's band labels, pinned; nothing draws an axis yet
+
     /** From the vendor app's axis labels. */
     val HZ = listOf(32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
 

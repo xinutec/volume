@@ -67,9 +67,6 @@ object SonyEq {
     const val GET_BANDS: Byte = 0x5a
     const val BANDS: Byte = 0x5b
 
-    /** Kept for the frame this was first written against; same byte as [NOTIFY]. */
-    const val STATE: Byte = NOTIFY
-
     /**
      * `56 01`, GET_PARAM (seen in the capture: `-> 56 01` drew `<- 57 01 a2 06 0d 0a 0a 0c 0e 10`).
      */

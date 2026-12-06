@@ -18,6 +18,8 @@ object SonyFrame {
     const val END: Byte = 0x3c
     const val ESCAPE: Byte = 0x3d
 
+    // dev-lint: allow-test-only one of the types the probe finds out about
+
     /** Message types. Which one a model answers on is what the probe finds out. */
     const val TYPE_DATA: Byte = 0x00
     const val TYPE_ACK: Byte = 0x01
