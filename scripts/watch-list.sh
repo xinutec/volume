@@ -18,7 +18,7 @@ readonly PKG=org.xinutec.volume
 readonly START=$SECONDS
 
 focus() {
-    adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r'
+    adb shell dumpsys window 2>/dev/null | grep mCurrentFocus | sed -n 1p | tr -d '\r'
 }
 
 # What the radio says: the per-profile connected counts, on one line.
@@ -34,7 +34,7 @@ screen() {
         sed 's/^text="//; s/"$//' | paste -sd' | ' -
 }
 
-if ! focus | grep -q "$PKG"; then
+if ! focus | grep "$PKG" >/dev/null; then
     echo "⚠ $PKG is not focused — a backgrounded app does not update, so this"
     echo "  would measure the wrong thing. Foreground it first:"
     echo "  adb shell am start -n $PKG/.VolumeActivity"
