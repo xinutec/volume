@@ -14,45 +14,45 @@ let Class = A.Class
 
 in  { ceilings =
         -- acts: each row names what it becomes (automation-model items 13-15)
-      { acts = 1
-      , bootstrap = 0
-      , by_design = 0
-      , observes = 0
-      , observer_checks = 0
-      }
+        { acts = 1
+        , bootstrap = 0
+        , by_design = 0
+        , observes = 0
+        , observer_checks = 0
+        }
     , subjects =
       [ subject
-              "deploy.sh"
-              Class.Acts
-              "builds the APK and installs it on a phone over adb: the phone-shells plan's target (automation-model item 14)"
-          , subject "gate.sh" Class.OutOfScope ""
-          , subject
-              "probe.sh"
-              Class.OutOfScope
-              "an instrument: drives the RFCOMM probe app over adb"
-          , subject "scripts/adb-port.sh" Class.OutOfScope ""
-          , subject "scripts/btsnoop.py" Class.OutOfScope ""
-          , subject
-              "scripts/cold-read.sh"
-              Class.OutOfScope
-              "an instrument: one BMAP read over adb"
-          , subject "scripts/drive_bose.py" Class.OutOfScope ""
-          , subject "scripts/drive_jbl.py" Class.OutOfScope ""
-          , subject "scripts/drive_sony.py" Class.OutOfScope ""
-          , subject "scripts/insert_kotlin.py" Class.OutOfScope ""
-          , subject "scripts/setup-hooks.sh" Class.OutOfScope ""
-          , subject
-              "scripts/shot.sh"
-              Class.OutOfScope
-              "an instrument: a screenshot over adb"
-          , subject "scripts/smali_enum.py" Class.OutOfScope ""
-          , subject
-              "scripts/vendor_drive.py"
-              Class.OutOfScope
-              "an instrument: drives a vendor app for a protocol capture"
-          , subject
-              "scripts/watch-list.sh"
-              Class.OutOfScope
-              "an instrument: watches the app's list over adb"
+          "deploy.sh"
+          Class.Acts
+          "builds the APK and installs it on a phone over adb: the phone-shells plan's target (automation-model item 14)"
+      , subject "gate.sh" Class.OutOfScope ""
+      , subject
+          "probe.sh"
+          Class.OutOfScope
+          "an instrument: drives the RFCOMM probe app over adb"
+      , subject "scripts/adb-port.sh" Class.OutOfScope ""
+      , subject "scripts/btsnoop.py" Class.OutOfScope ""
+      , subject
+          "scripts/cold-read.sh"
+          Class.OutOfScope
+          "an instrument: one BMAP read over adb"
+      , subject "scripts/drive_bose.py" Class.OutOfScope ""
+      , subject "scripts/drive_jbl.py" Class.OutOfScope ""
+      , subject "scripts/drive_sony.py" Class.OutOfScope ""
+      , subject "scripts/insert_kotlin.py" Class.OutOfScope ""
+      , subject "scripts/setup-hooks.sh" Class.OutOfScope ""
+      , subject
+          "scripts/shot.sh"
+          Class.OutOfScope
+          "an instrument: a screenshot over adb"
+      , subject "scripts/smali_enum.py" Class.OutOfScope ""
+      , subject
+          "scripts/vendor_drive.py"
+          Class.OutOfScope
+          "an instrument: drives a vendor app for a protocol capture"
+      , subject
+          "scripts/watch-list.sh"
+          Class.OutOfScope
+          "an instrument: watches the app's list over adb"
       ]
     }
