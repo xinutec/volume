@@ -987,9 +987,7 @@ object Drivers {
          * no change.
          */
         fun answerButtonAlert(t: Transport, yes: Boolean) {
-            runCatching {
-                t.send(frame(SonyButton.answer(yes)))
-            }
+            val _ = runCatching { t.send(frame(SonyButton.answer(yes))) }
         }
 
         /**

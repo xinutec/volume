@@ -5,6 +5,7 @@ import org.xinutec.volume.protocol.Leases
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,7 +27,7 @@ object Sessions {
      */
     private const val IDLE_MS = 120_000L
 
-    val work = Executors.newSingleThreadScheduledExecutor()
+    val work: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     private val open = ConcurrentHashMap<String, Session>()
     private val leases = Leases(IDLE_MS)
@@ -51,7 +52,11 @@ object Sessions {
     }
 
     /** Something changed [address]; tells whoever shows it. */
-    fun changed(address: String) = watchers.forEach { runCatching { it(address) } }
+    fun changed(address: String) =
+        watchers.forEach { watcher ->
+            runCatching { watcher(address) }
+                .onFailure { Log.w(LIVE, "a watcher of $address failed", it) }
+        }
 
     fun existing(address: String): Session? = open[address]
 
@@ -82,7 +87,7 @@ object Sessions {
 
     fun drop(address: String) {
         leases.forget(address)
-        open.remove(address)?.let { runCatching { it.close() } }
+        open.remove(address)?.let { val _ = runCatching { it.close() } }
     }
 
     /** Releases everything now; nothing is on screen. */

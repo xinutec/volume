@@ -944,14 +944,16 @@ class DeviceController(
                 val s = openIfNeeded(address) ?: return@holding
                 update(address, DeviceState.Busy("switching off…"))
                 // A `when`, not a cast, so a device without power-off cannot crash the worker.
-                runCatching {
-                    when (val d = s.headphones.driver) {
-                        is Drivers.SonyXm4 -> d.powerOff(s.transport)
-                        Drivers.JblBes -> Drivers.JblBes.powerOff(s.transport)
-                        else -> Log.i(LIVE, "$address cannot be switched off from here")
+                val sent =
+                    runCatching {
+                        when (val d = s.headphones.driver) {
+                            is Drivers.SonyXm4 -> d.powerOff(s.transport)
+                            Drivers.JblBes -> Drivers.JblBes.powerOff(s.transport)
+                            else -> Log.i(LIVE, "$address cannot be switched off from here")
+                        }
                     }
-                }
-                Log.i(LIVE, "power off sent to $address")
+                // The link may drop before the send returns, so a throw is not a refusal.
+                Log.i(LIVE, "power off to $address: ${sent.fold({ "sent" }, { "$it" })}")
                 drop(address)
             }
         }
@@ -1130,10 +1132,11 @@ class DeviceController(
                 adapter?.bondedDevices?.firstOrNull { it.address == address }
             } catch (expected: SecurityException) {
                 null
-            } ?: run {
-                update(address, DeviceState.Unavailable("no longer bonded"))
-                return null
             }
+        if (adapter == null || device == null) {
+            update(address, DeviceState.Unavailable("no longer bonded"))
+            return null
+        }
         val uuids =
             device.uuids
                 ?.map { it.uuid.toString() }
@@ -1149,7 +1152,7 @@ class DeviceController(
         val session =
             Control.connect(
                 context,
-                adapter!!,
+                adapter,
                 device,
                 device.name.orEmpty(),
                 uuids,

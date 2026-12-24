@@ -108,10 +108,11 @@ class VolumeActivity : ComponentActivity() {
      */
     override fun onStop() {
         super.onStop()
-        runCatching { unregisterReceiver(links) }
-        runCatching {
-            getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputs)
-        }
+        val _ = runCatching { unregisterReceiver(links) }
+        val _ =
+            runCatching {
+                getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputs)
+            }
         control.release()
         thoth.stop()
     }

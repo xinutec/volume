@@ -47,7 +47,7 @@ object Connected {
             emptyList()
         } finally {
             // Proxies are limited and leak across activity restarts.
-            proxy?.let { runCatching { adapter.closeProfileProxy(profile, it) } }
+            proxy?.let { val _ = runCatching { adapter.closeProfileProxy(profile, it) } }
         }
     }
 }

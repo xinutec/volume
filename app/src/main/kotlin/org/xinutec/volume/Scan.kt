@@ -118,7 +118,7 @@ object Scan {
         } catch (e: SecurityException) {
             Pair(emptyList(), "BLUETOOTH_SCAN not granted: ${e.message}")
         } finally {
-            runCatching { scanner.stopScan(callback) }
+            val _ = runCatching { scanner.stopScan(callback) }
         }
     }
 

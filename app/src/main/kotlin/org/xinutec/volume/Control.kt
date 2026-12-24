@@ -7,6 +7,7 @@ import org.xinutec.volume.protocol.BoseFrame
 import org.xinutec.volume.protocol.BoseIdentity
 import org.xinutec.volume.protocol.BoseSettingsDriver
 import org.xinutec.volume.protocol.Channels
+import org.xinutec.volume.protocol.Driver
 import org.xinutec.volume.protocol.Headphones
 import org.xinutec.volume.protocol.Registry
 import org.xinutec.volume.protocol.Route
@@ -30,6 +31,15 @@ class Session(
  * driver, which route) are in `:protocol` and tested there.
  */
 object Control {
+    /**
+     * Opens the conversation. A session whose opening failed is still returned: every
+     * exchange says for itself whether it was answered.
+     */
+    private fun prepare(driver: Driver, t: Transport, onNote: (String) -> Unit) {
+        runCatching { driver.prepare(t) }
+            .onFailure { onNote("its opening exchange failed: ${it.message}") }
+    }
+
     /**
      * Connects to [bonded] and returns a driven session, or null with a reason logged.
      *
@@ -94,7 +104,7 @@ object Control {
         t.endsWith(BoseFrame::terminates)
         val model = identity.model
         onNote("identified by read: Bose $model")
-        runCatching { driver.prepare(t) }
+        prepare(driver, t, onNote)
         return Session(
             Headphones(
                 Channels.Vendor.BOSE,
@@ -139,7 +149,7 @@ object Control {
                     onNote("${h.model}: ${r.uuid} would not open — is a vendor app holding it?")
                     null
                 } else {
-                    runCatching { h.driver.prepare(t) }
+                    prepare(h.driver, t, onNote)
                     Session(h, t)
                 }
             }
@@ -171,7 +181,7 @@ object Control {
 
                         is GattStep.Done -> {
                             val t = opened.value
-                            runCatching { h.driver.prepare(t) }
+                            prepare(h.driver, t, onNote)
                             Session(h, t)
                         }
                     }

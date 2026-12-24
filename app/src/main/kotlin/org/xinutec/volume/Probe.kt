@@ -48,7 +48,7 @@ object Probe {
         quietMs: Long,
     ): Exchange {
         // Discovery can starve the connect attempt.
-        runCatching { adapter.cancelDiscovery() }
+        val _ = runCatching { adapter.cancelDiscovery() }
 
         var lastError: String? = null
         for (secure in listOf(true, false)) {
@@ -78,7 +78,7 @@ object Probe {
                     "SecurityException: ${e.message}",
                 )
             } finally {
-                runCatching { socket?.close() }
+                val _ = runCatching { socket?.close() }
             }
         }
         return Exchange(false, payload.bytes, ByteArray(0), lastError)
@@ -112,7 +112,7 @@ object Probe {
         acksFor: (ByteArray) -> List<OutFrame> = { emptyList() },
         onResult: (sent: ByteArray, got: ByteArray, killedLink: Boolean) -> Unit,
     ): String? {
-        runCatching { adapter.cancelDiscovery() }
+        val _ = runCatching { adapter.cancelDiscovery() }
         var socket = open(device, uuid) ?: return "could not connect"
         try {
             // Drain what the device volunteers on connect, before the first packet.
@@ -128,7 +128,7 @@ object Probe {
                     // socket is a result for that packet; reconnect so a sweep continues.
                     if (!reconnect) return "${e.message}"
                     onResult(p.bytes, ByteArray(0), true)
-                    runCatching { socket.close() }
+                    val _ = runCatching { socket.close() }
                     socket = open(device, uuid) ?: return "link died and would not reopen"
                     readFor(socket.inputStream, 700, 300)
                 }
@@ -137,7 +137,7 @@ object Probe {
         } catch (e: SecurityException) {
             return "SecurityException: ${e.message}"
         } finally {
-            runCatching { socket.close() }
+            val _ = runCatching { socket.close() }
         }
     }
 
@@ -153,7 +153,7 @@ object Probe {
                     }
                 }.getOrNull() ?: continue
             if (runCatching { s.connect() }.isSuccess) return s
-            runCatching { s.close() }
+            val _ = runCatching { s.close() }
         }
         return null
     }

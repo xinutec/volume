@@ -49,7 +49,7 @@ class RfcommTransport private constructor(
             quietMs: Long = 400,
             finished: ((sent: ByteArray, got: ByteArray) -> Boolean)? = null,
         ): RfcommTransport? {
-            runCatching { adapter.cancelDiscovery() }
+            val _ = runCatching { adapter.cancelDiscovery() }
             for (secure in listOf(true, false)) {
                 val s =
                     runCatching {
@@ -64,7 +64,7 @@ class RfcommTransport private constructor(
                     t.readFor(700, 300)
                     return t
                 }
-                runCatching { s.close() }
+                val _ = runCatching { s.close() }
             }
             return null
         }
@@ -106,7 +106,7 @@ class RfcommTransport private constructor(
     override fun receive(): ByteArray = readFor(perMs / 3, quietMs)
 
     override fun close() {
-        runCatching { socket.close() }
+        val _ = runCatching { socket.close() }
     }
 
     private fun readFor(totalMs: Long, quietMs: Long): ByteArray = window(totalMs, quietMs, ::chunk)
@@ -275,10 +275,11 @@ class GattTransport private constructor(
         }
 
         fun close() {
-            runCatching {
-                gatt.disconnect()
-                gatt.close()
-            }
+            val _ =
+                runCatching {
+                    gatt.disconnect()
+                    gatt.close()
+                }
         }
     }
 
@@ -392,10 +393,11 @@ class GattTransport private constructor(
     override fun receive(): ByteArray = collect(perMs / 3, quietMs)
 
     override fun close() {
-        runCatching {
-            gatt.disconnect()
-            gatt.close()
-        }
+        val _ =
+            runCatching {
+                gatt.disconnect()
+                gatt.close()
+            }
     }
 
     /** Notifications joined: a long reply is split by MTU. */

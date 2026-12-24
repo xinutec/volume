@@ -9,6 +9,7 @@ import org.xinutec.volume.protocol.OneButton
 import org.xinutec.volume.protocol.Registry
 import org.xinutec.volume.protocol.resulting
 import org.xinutec.volume.protocol.set
+import java.util.concurrent.ScheduledExecutorService
 
 /**
  * One control, one tap: shared by the Quick Settings tile and the home-screen widget,
@@ -23,7 +24,7 @@ object Tap {
      * [Sessions]'s thread: with a separate executor, the screen's read and the tile's write
      * interleave frames on one channel and replies attach to the wrong request.
      */
-    val work get() = Sessions.work
+    val work: ScheduledExecutorService get() = Sessions.work
 
     /** What a surface should say; never more than was read. */
     data class State(
