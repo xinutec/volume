@@ -16,16 +16,15 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import org.xinutec.volume.protocol.Emptiness
 import org.xinutec.volume.protocol.PairPatch
 import org.xinutec.volume.protocol.Screen
-import org.xinutec.volume.protocol.balanceOf
 
 /**
  * The app: every bonded, drivable headphone and its ANC. Separate from
@@ -39,6 +38,14 @@ class VolumeActivity : ComponentActivity() {
     private var screen by mutableStateOf(Screen(emptyList(), Emptiness.LOOKING))
     private lateinit var control: DeviceController
 
+    /** The phone's own volume; the slider of whichever headphones are playing. */
+    private var media by mutableIntStateOf(0)
+
+    private fun moveMedia(step: Int) {
+        MediaVolume.set(this, step)
+        media = MediaVolume.step(this)
+    }
+
     // The Mac's audio, over the LAN, on its own controller and thread: one LE scan can
     // hold the headphones' executor for 25 seconds.
     private lateinit var thoth: ThothController
@@ -46,6 +53,7 @@ class VolumeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         control =
             DeviceController(this, adapter) { next ->
@@ -55,18 +63,16 @@ class VolumeActivity : ComponentActivity() {
         thothUi = ThothUi(thoth.host)
         // dev-lint: allow-compose-insets VolumeScreen's Scaffold applies the insets, in its own file
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            VolumeTheme {
                 VolumeScreen(
-                    screen = screen,
-                    onConnect = control::connect,
-                    onSet = control::set,
-                    actions = control,
-                    thoth = thothUi,
-                    thothActions = thothActions,
+                    screen,
+                    control,
+                    Media(media, MediaVolume.steps(this), ::moveMedia),
+                    thothUi,
+                    thothActions,
                 )
             }
         }
-        control.refresh()
     }
 
     /**
@@ -92,8 +98,10 @@ class VolumeActivity : ComponentActivity() {
                 // `adb logcat -s VolumeLive` shows the sequence.
                 addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
                 addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(MediaVolume.CHANGED)
             }
         registerReceiver(links, filter)
+        media = MediaVolume.step(this)
         // The audio framework's event, not a Bluetooth one: A2DP connects before the output
         // list changes, so the new output card learns it here (`DeviceController.outputsChanged`).
         getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(outputs, null)
@@ -118,9 +126,12 @@ class VolumeActivity : ComponentActivity() {
     }
 
     /**
-     * The volume keys drive the Mac's speakers, not the phone's media volume, but only
-     * while the Mac answers: off the home network they go to the system.
+     * The volume keys move what is on top of the list. With headphones playing that is the
+     * phone's own volume; without, the Mac's speakers, while the Mac answers.
      */
+    private val keysAreTheMacs: Boolean
+        get() = thothUi.drivesVolumeKeys && screen.cards.none(screen::ownsMediaVolume)
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val direction =
             when (keyCode) {
@@ -128,13 +139,15 @@ class VolumeActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> -1
                 else -> return super.onKeyDown(keyCode, event)
             }
-        return thothUi.step(direction, thothActions) || super.onKeyDown(keyCode, event)
+        if (!keysAreTheMacs) return super.onKeyDown(keyCode, event)
+        thothUi.step(direction, thothActions)
+        return true
     }
 
     /** The release must be consumed too, or the system shows its volume panel after every step. */
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
         val ours = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (ours && thothUi.drivesVolumeKeys) return true
+        if (ours && keysAreTheMacs) return true
         return super.onKeyUp(keyCode, event)
     }
 
@@ -149,8 +162,9 @@ class VolumeActivity : ComponentActivity() {
 
             override fun setVolume(percent: Int) = thoth.push(PairPatch(volume = percent / 100.0))
 
-            override fun setBalance(coarse: Int, fine: Int) =
-                thoth.push(PairPatch(balance = balanceOf(coarse, fine)))
+            override fun setBalance(percent: Int) = thoth.push(PairPatch(balance = percent / 100.0))
+
+            override fun refresh() = thoth.refresh()
 
             override fun recalibrate() = thoth.recalibrate()
 
@@ -181,6 +195,10 @@ class VolumeActivity : ComponentActivity() {
     private val links =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == MediaVolume.CHANGED) {
+                    media = MediaVolume.step(context)
+                    return
+                }
                 val device =
                     IntentCompat.getParcelableExtra(
                         intent,
@@ -199,5 +217,6 @@ class VolumeActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         control.closeAll()
+        thoth.close()
     }
 }

@@ -34,6 +34,17 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            // Robolectric reads the merged manifest and resources.
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2g"
+                it.maxParallelForks = 2
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -65,4 +76,10 @@ dependencies {
     // The mockable android.jar's `org.json` throws on every call, so the real one goes on
     // the test classpath ahead of it.
     testImplementation(libs.json)
+    // The screen, tapped and drawn on the JVM (`ControlsTest`, `PicturesTest`).
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
 }

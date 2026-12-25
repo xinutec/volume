@@ -29,9 +29,9 @@ SVC="$PKG/.ProbeService"
 # this Mac, and ANDROID_HOME is unset outside the devshell.
 ADB_BIN="${VOLUME_ADB:-adb}"
 
-# The Pixel 9 over WireGuard, a fallback for when the phone is away from home (mDNS is
+# The Pixel 11 over WireGuard, a fallback for when the phone is away from home (mDNS is
 # link-local). At home the phone has a different (LAN) address.
-FALLBACK=10.100.0.12:5555
+FALLBACK=10.100.0.19:5555
 
 # The attached device, or the fallback if none. Only lines whose second field is
 # "device" count (not the header, `offline` or `unauthorized`). Two attached devices is

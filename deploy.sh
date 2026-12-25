@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the probe and install it on the Pixel 9.
+# Build the app and install it on the Pixel 11.
 #
 #   nix develop ~/Code/recall#android --command ./deploy.sh
 #
@@ -7,8 +7,8 @@
 #
 # Device selection takes two steps. The address brings the transport up over the VPN
 # (`adb connect`; the phone listens on 5555, set once with `adb tcpip 5555`); the VPN
-# address is stable, the LAN lease is not. The model then picks the target, because a
-# Pixel 5 is often connected too and the Pixel 9 can appear on two transports (VPN and
+# address is stable, the LAN lease is not. The model then picks the target, because other
+# phones are often connected too and the Pixel 11 can appear on two transports (VPN and
 # mdns).
 #
 # Overridable: VOLUME_ADDR, VOLUME_MODEL.
@@ -16,8 +16,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 PKG=org.xinutec.volume
-ADDR="${VOLUME_ADDR:-10.100.0.12}"
-MODEL="${VOLUME_MODEL:-Pixel_9}"
+ADDR="${VOLUME_ADDR:-10.100.0.19}"
+MODEL="${VOLUME_MODEL:-Pixel_11}"
 ADB="$ANDROID_HOME/platform-tools/adb"
 
 # Connect only if the phone is not already attached: a second transport for the same

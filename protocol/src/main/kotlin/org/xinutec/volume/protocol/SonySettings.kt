@@ -311,7 +311,7 @@ class SonySwitch(
 ) {
     /**
      * The command bytes that answer a [get] or [set]; anything else in the reply is a
-     * volunteered notification (see `exchangeFramed`).
+     * volunteered notification (see `Drivers.SonyXm4.ask`).
      */
     val answers: ByteArray get() = byteArrayOf(retCmd, notifyCmd)
 

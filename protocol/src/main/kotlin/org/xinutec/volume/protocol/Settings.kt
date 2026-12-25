@@ -40,84 +40,60 @@ class Settings(
     }
 }
 
-/** Which row a [Setting] is. Declaration order is the card's order. */
-enum class SettingKind {
-    PRESET_EQ,
-    TONE,
-    CURVE_EQ,
-    IDLE_TIMER,
-    SPATIAL,
-    VOICE_AWARE,
-    SMART_TALK,
-    LOW_VOLUME_EQ,
-    SMART_AV,
-    FIND_BUDS,
-    AUTO_PLAY,
-    BALANCE,
-    PSAP,
-    VOICE_PROMPTS,
-    NAME,
-    CONNECTIONS,
-    CNC,
-    STANDBY,
-    SELF_VOICE,
-    ADVANCED_ANC,
-    LE_AUDIO,
-    AURACAST,
-    CODEC,
-    POWER_OFF,
-    BATTERY,
-    LOUDNESS,
-    BUD_BATTERY,
-    JLAB_EQ,
-    SAFE_HEARING,
-    JLAB_TOUCH,
-    GESTURES,
-    VOLUME_LIMIT,
-    CNC_PERSISTENCE,
-    MULTIPOINT,
-    DSEE,
-    PAUSE_ON_REMOVAL,
-    SPEAK_TO_CHAT,
-    CHAT_DETAIL,
-    TOUCH_PANEL,
-    VOICE_GUIDANCE,
-    FOCUS_ON_VOICE,
-    AUTO_OFF,
-    SOUND_QUALITY,
-    BUTTON,
-}
-
-/** Why a setting is shown without a control. The two reasons get different sentences. */
-enum class RefusalReason {
-    /** The device refuses everyone, its own app included (multipoint). */
-    DEVICE,
-
-    /**
-     * Only this app is refused; the vendor app succeeds with the same bytes. No row uses
-     * it now that the CUSTOM button write works.
-     */
-    THIS_APP,
-}
+/** A section of a device's page. Declaration order is the page's order. */
+enum class SettingGroup { NOISE, SOUND, VOICE, CONTROLS, POWER, CONNECTION, DEVICE }
 
 /**
- * Whether a row's value can be changed from here, where that varies by device or
- * state. A row's presence means the device has the setting, not that it can be
- * changed: the XM4 answers `d6 d2` and ignores the matching write.
+ * Which row a [Setting] is, and its section; none for what the page's header shows.
+ * Declaration order is the page's order.
  */
-sealed interface Writability {
-    data object Writable : Writability
-
-    /** The device reports it; nothing in this repo writes it. */
-    data object NoWriter : Writability
-
-    /** Rendered as a value, never a control: a switch would flip and spring back. */
-    data class Refused(
-        val reason: RefusalReason,
-    ) : Writability
-
-    /** Writable, but not in the device's current state; the row says which state. */
-    data object NotNow : Writability
+enum class SettingKind(
+    val group: SettingGroup?,
+) {
+    CNC(SettingGroup.NOISE),
+    FOCUS_ON_VOICE(SettingGroup.NOISE),
+    ADVANCED_ANC(SettingGroup.NOISE),
+    CNC_PERSISTENCE(SettingGroup.NOISE),
+    PRESET_EQ(SettingGroup.SOUND),
+    TONE(SettingGroup.SOUND),
+    CURVE_EQ(SettingGroup.SOUND),
+    JLAB_EQ(SettingGroup.SOUND),
+    LOW_VOLUME_EQ(SettingGroup.SOUND),
+    SPATIAL(SettingGroup.SOUND),
+    SMART_AV(SettingGroup.SOUND),
+    DSEE(SettingGroup.SOUND),
+    SOUND_QUALITY(SettingGroup.SOUND),
+    BALANCE(SettingGroup.SOUND),
+    SAFE_HEARING(SettingGroup.SOUND),
+    VOLUME_LIMIT(SettingGroup.SOUND),
+    PSAP(SettingGroup.SOUND),
+    LOUDNESS(SettingGroup.SOUND),
+    SPEAK_TO_CHAT(SettingGroup.VOICE),
+    CHAT_DETAIL(SettingGroup.VOICE),
+    SMART_TALK(SettingGroup.VOICE),
+    VOICE_AWARE(SettingGroup.VOICE),
+    SELF_VOICE(SettingGroup.VOICE),
+    BUTTON(SettingGroup.CONTROLS),
+    GESTURES(SettingGroup.CONTROLS),
+    JLAB_TOUCH(SettingGroup.CONTROLS),
+    TOUCH_PANEL(SettingGroup.CONTROLS),
+    PAUSE_ON_REMOVAL(SettingGroup.CONTROLS),
+    AUTO_PLAY(SettingGroup.CONTROLS),
+    IDLE_TIMER(SettingGroup.POWER),
+    AUTO_OFF(SettingGroup.POWER),
+    STANDBY(SettingGroup.POWER),
+    POWER_OFF(SettingGroup.POWER),
+    MULTIPOINT(SettingGroup.CONNECTION),
+    CONNECTIONS(SettingGroup.CONNECTION),
+    CODEC(SettingGroup.CONNECTION),
+    LE_AUDIO(SettingGroup.CONNECTION),
+    AURACAST(SettingGroup.CONNECTION),
+    NAME(SettingGroup.DEVICE),
+    VOICE_PROMPTS(SettingGroup.DEVICE),
+    VOICE_GUIDANCE(SettingGroup.DEVICE),
+    FIND_BUDS(SettingGroup.DEVICE),
+    BATTERY(null),
+    BUD_BATTERY(null),
 }
 
 /** One row on a device's settings card. */
@@ -244,12 +220,12 @@ data class PsapRow(
 }
 
 /**
- * Voice prompts: switch and language. Writable on Bose; [Writability.NoWriter] on the
+ * Voice prompts: switch and language. Writable on Bose, not on the
  * JBL, whose languages are pushed as files over DFU, which this repo does not do.
  */
 data class VoicePromptsRow(
     val on: Boolean,
-    val writability: Writability,
+    val writable: Boolean,
     val language: BoseVoicePromptLanguage? = null,
     /** The languages this unit offers; each unit's list differs. */
     val languages: List<BoseVoicePromptLanguage> = emptyList(),
@@ -428,7 +404,7 @@ data class CncPersistenceRow(
 /** Two devices at once. The XM4 refuses it to everyone; the QC45 accepts it. */
 data class MultipointRow(
     val on: Boolean,
-    val writability: Writability,
+    val writable: Boolean,
 ) : Setting {
     override val kind get() = SettingKind.MULTIPOINT
 }
@@ -436,7 +412,6 @@ data class MultipointRow(
 /** DSEE Extreme; `true` is `UpscalingSettingValue.AUTO`. */
 data class DseeRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.DSEE
 }
@@ -444,14 +419,12 @@ data class DseeRow(
 /** Pause when the headphones come off. Not [AutoOffRow], which powers them down. */
 data class PauseOnRemovalRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.PAUSE_ON_REMOVAL
 }
 
 data class SpeakToChatRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.SPEAK_TO_CHAT
 }
@@ -466,7 +439,6 @@ data class ChatDetailRow(
 /** The XM4's touch sensor panel. Not the CUSTOM button ([SonyButtonRow]). */
 data class TouchPanelRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.TOUCH_PANEL
 }
@@ -474,18 +446,16 @@ data class TouchPanelRow(
 /** Voice guidance. Switching it on can make the headphones speak. */
 data class VoiceGuidanceRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.VOICE_GUIDANCE
 }
 
 /**
- * Focus on Voice: always readable, settable only in ambient mode
- * ([Writability.NotNow] otherwise); the XM4 ignores it in ANC.
+ * Focus on Voice: always readable, settable only in ambient mode; the XM4 ignores it in
+ * ANC. The page asks the mode itself, so the row cannot go stale when the mode changes.
  */
 data class FocusOnVoiceRow(
     val on: Boolean,
-    val writability: Writability,
 ) : Setting {
     override val kind get() = SettingKind.FOCUS_ON_VOICE
 }

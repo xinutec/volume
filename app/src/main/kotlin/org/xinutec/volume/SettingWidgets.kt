@@ -1,67 +1,432 @@
 package org.xinutec.volume
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import org.xinutec.volume.protocol.AutoOff
-import org.xinutec.volume.protocol.BoseBands
-import org.xinutec.volume.protocol.EqSetting
-import org.xinutec.volume.protocol.Gesture
-import org.xinutec.volume.protocol.GestureAction
-import org.xinutec.volume.protocol.JLabSafeHearing
-import org.xinutec.volume.protocol.RefusalReason
-import org.xinutec.volume.protocol.SonyEq
-import org.xinutec.volume.protocol.SoundQuality
-import org.xinutec.volume.protocol.Writability
-import java.util.Locale
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Whether the device whose controls these are is busy with a change. */
+internal val LocalBusy = compositionLocalOf { false }
+
 /**
- * One chip for each of [options], the [chosen] one marked. Wraps rather than scrolls: a
- * row that scrolls sideways hides choices. [rowGap] is what is added between wrapped
- * lines, over the space a chip's touch target already keeps.
+ * What a control shows: what the device reports, except that a tap shows at once and
+ * stays until the device has answered. Its answer then wins, so a refused change
+ * springs back.
  */
 @Composable
-internal fun <T> Chips(
-    options: Iterable<T>,
-    chosen: T?,
+internal fun <T> rememberShown(reported: T): MutableState<T> {
+    val busy = LocalBusy.current
+    val shown = remember { mutableStateOf(reported) }
+    LaunchedEffect(reported, busy) { if (!busy) shown.value = reported }
+    return shown
+}
+
+/** The card everything sits on, a shade that keeps sliders and choices visible in both themes. */
+@Composable
+internal fun Panel(content: @Composable ColumnScope.() -> Unit) =
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer),
+        content = content,
+    )
+
+/** A titled card of rows. */
+@Composable
+internal fun Group(title: String, rows: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 16.dp),
+        )
+        Panel { Column(Modifier.padding(vertical = 4.dp), content = rows) }
+    }
+}
+
+/** A row on a [Group]'s card: a title, a line under it, and something at the end. */
+@Composable
+internal fun Line(
+    title: String,
+    under: String? = null,
+    modifier: Modifier = Modifier,
+    end: (@Composable () -> Unit)? = null,
+) = ListItem(
+    headlineContent = { Text(title) },
+    supportingContent = under?.let { { Text(it) } },
+    trailingContent = end,
+    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    modifier = modifier,
+)
+
+/** On or off. The whole row is the switch. */
+@Composable
+internal fun Toggle(
+    title: String,
+    on: Boolean,
+    note: String? = null,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    var shown by rememberShown(on)
+    Line(
+        title,
+        note,
+        Modifier.toggleable(shown, enabled = enabled, role = Role.Switch) {
+            shown = it
+            onChange(it)
+        },
+    ) { Switch(checked = shown, onCheckedChange = null, enabled = enabled) }
+}
+
+/** One of several: the row shows the choice, a tap lists the rest. [note] is read while choosing. */
+@Composable
+internal fun <T> Choice(
+    title: String,
+    options: List<T>,
+    chosen: T,
     label: (T) -> String,
-    rowGap: Dp = 0.dp,
+    note: String? = null,
     onPick: (T) -> Unit,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(rowGap),
+    var shown by rememberShown(chosen)
+    var open by remember { mutableStateOf(false) }
+    Line(title, label(shown), Modifier.clickable { open = true })
+    if (open) {
+        Picker(title, options, shown, label, note, onDismiss = { open = false }) {
+            open = false
+            shown = it
+            onPick(it)
+        }
+    }
+}
+
+/** The list behind a [Choice], the current one marked if there is one. */
+@Composable
+internal fun <T> Picker(
+    title: String,
+    options: List<T>,
+    chosen: T?,
+    label: (T) -> String,
+    note: String? = null,
+    onDismiss: () -> Unit,
+    onPick: (T) -> Unit,
+) = AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(title) },
+    text = {
+        Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
+            if (note != null) Text(note, Modifier.padding(bottom = 8.dp))
+            for (o in options) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(o == chosen, role = Role.RadioButton) { onPick(o) },
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = o == chosen, onClick = null)
+                    Text(label(o), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    },
+    confirmButton = {},
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+)
+
+private val FIT = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp)
+
+/** One of a few short choices, all in sight: the noise modes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun <T> Segments(
+    options: List<T>,
+    chosen: T?,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    onPick: (T) -> Unit,
+) {
+    var shown by rememberShown(chosen)
+    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        options.forEachIndexed { i, o ->
+            SegmentedButton(
+                selected = o == shown,
+                onClick = {
+                    shown = o
+                    onPick(o)
+                },
+                shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                // Four do not leave room for the tick that marks the choice, so the colour has to.
+                icon = {},
+                colors =
+                    SegmentedButtonDefaults.colors(
+                        activeContainerColor = MaterialTheme.colorScheme.primary,
+                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                // Shrinks before it cuts a mode's name short.
+                label = { Text(label(o), maxLines = 1, autoSize = FIT) },
+            )
+        }
+    }
+}
+
+/**
+ * A slider on one line with its name and value. [onChange] follows the thumb; [onRelease]
+ * runs once, for a device that takes a while per write. A range through zero fills from
+ * the middle. [nudge] adds a button at each end, for a value a thumb cannot hit.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Level(
+    name: String,
+    value: Int,
+    range: IntRange,
+    modifier: Modifier = Modifier,
+    text: (Int) -> String = { "$it" },
+    nudge: Boolean = false,
+    onRelease: (Int) -> Unit = {},
+    onChange: (Int) -> Unit = {},
+) {
+    var shown by rememberShown(value)
+    val move = { to: Int ->
+        if (to != shown && to in range) {
+            shown = to
+            onChange(to)
+        }
+    }
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        for (o in options) {
-            FilterChip(selected = o == chosen, onClick = { onPick(o) }, label = { Text(label(o)) })
+        Text(
+            name,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(room(76.dp)),
+        )
+        if (nudge) IconButton(onClick = { move(shown - 1) }) { Text("−") }
+        Slider(
+            value = shown.toFloat(),
+            onValueChange = { move(it.roundToInt()) },
+            onValueChangeFinished = { onRelease(shown) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            track = { if (range.first < 0) CentredTrack(it) else SliderDefaults.Track(it) },
+            modifier = Modifier.weight(1f).semantics { contentDescription = name },
+        )
+        if (nudge) IconButton(onClick = { move(shown + 1) }) { Text("+") }
+        Text(
+            text(shown),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(room(44.dp)),
+        )
+    }
+}
+
+/** A width for text, which grows with the phone's text size. */
+@Composable
+private fun room(width: Dp) = width * LocalDensity.current.fontScale
+
+/** A track filled from its middle, as a gain or a balance reads. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CentredTrack(state: SliderState) {
+    val fill = MaterialTheme.colorScheme.primary
+    val rest = MaterialTheme.colorScheme.secondaryContainer
+    Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+        val span = state.valueRange.endInclusive - state.valueRange.start
+        val at = (state.value - state.valueRange.start) / span * size.width
+        val round = CornerRadius(size.height / 2)
+        drawRoundRect(rest, cornerRadius = round)
+        drawRoundRect(
+            fill,
+            Offset(min(at, center.x), 0f),
+            Size(abs(at - center.x), size.height),
+            round,
+        )
+    }
+}
+
+/** One band of an equaliser, its gain in dB. */
+internal data class Band(
+    val name: String,
+    val gain: Float,
+)
+
+/** A curve at a glance: a bar per band, up or down from the middle. */
+@Composable
+private fun Curve(bands: List<Band>, modifier: Modifier) {
+    val colour = MaterialTheme.colorScheme.primary
+    Canvas(modifier) {
+        val wide = min(size.width / (bands.size * 2 - 1), 8.dp.toPx())
+        val step = (size.width - wide) / max(1, bands.size - 1)
+        bands.forEachIndexed { i, b ->
+            // A flat band is a dot, so the row reads as a curve and not as nothing.
+            val tall = max(wide, abs(b.gain) / EQ_RANGE.last * size.height / 2 + wide / 2)
+            val top = if (b.gain > 0) center.y + wide / 2 - tall else center.y - wide / 2
+            drawRoundRect(colour, Offset(i * step, top), Size(wide, tall), CornerRadius(wide / 2))
+        }
+    }
+}
+
+/** The dB every equaliser here spans, by its own declaration or its app's axis. */
+private val EQ_RANGE = -10..10
+
+/** A titled sheet from the bottom of the screen, where the thumb is. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Sheet(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) = ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+        )
+        content()
+    }
+}
+
+/**
+ * An equaliser, whatever the device calls it: presets to try, and a curve to drag where
+ * the device takes one. On a sheet that stays open, so the next preset is one tap away.
+ */
+@Composable
+internal fun Equaliser(
+    presets: List<String>,
+    chosen: Int,
+    onPreset: (Int) -> Unit,
+    bands: List<Band> = emptyList(),
+    onBands: ((List<Int>) -> Unit)? = null,
+    note: String? = null,
+) {
+    var open by remember { mutableStateOf(false) }
+    var preset by rememberShown(chosen)
+    var gains by rememberShown(bands.map { it.gain.roundToInt() })
+    val curve = bands.isNotEmpty()
+    Line(
+        "Equaliser",
+        presets.getOrNull(preset) ?: "Custom",
+        Modifier.clickable { open = true },
+        end = if (curve) ({ Curve(bands, Modifier.size(72.dp, 32.dp)) }) else null,
+    )
+    if (!open) return
+    Sheet("Equaliser", onDismiss = { open = false }) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            FlowRow(
+                Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEachIndexed { i, name ->
+                    FilterChip(
+                        selected = i == preset,
+                        onClick = {
+                            preset = i
+                            onPreset(i)
+                        },
+                        label = { Text(name) },
+                    )
+                }
+            }
+            if (note != null) {
+                Text(
+                    note,
+                    Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            if (onBands != null) {
+                Column {
+                    bands.forEachIndexed { i, b ->
+                        Level(
+                            b.name,
+                            gains[i],
+                            EQ_RANGE,
+                            text = ::signed,
+                            onRelease = { onBands(gains) },
+                        ) { v -> gains = gains.toMutableList().also { it[i] = v } }
+                    }
+                }
+            } else if (curve) {
+                Curve(bands, Modifier.fillMaxWidth().height(96.dp).padding(horizontal = 16.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.SpaceBetween) {
+                    Text(bands.first().name, style = MaterialTheme.typography.labelMedium)
+                    Text(bands.last().name, style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }
@@ -72,300 +437,38 @@ internal fun ConfirmDialog(
     title: String,
     text: String,
     yes: String,
-    no: String,
-    destructive: Boolean = false,
+    no: String = "Cancel",
     onNo: () -> Unit,
     onYes: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onNo,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            TextButton(onClick = onYes) {
-                Text(
-                    yes,
-                    color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified,
-                )
-            }
-        },
-        dismissButton = { TextButton(onClick = onNo) { Text(no) } },
-    )
-}
+) = AlertDialog(
+    onDismissRequest = onNo,
+    title = { Text(title) },
+    text = { Text(text) },
+    confirmButton = { TextButton(onClick = onYes) { Text(yes) } },
+    dismissButton = { TextButton(onClick = onNo) { Text(no) } },
+)
 
-/**
- * One slider per equaliser level, labelled with its frequency.
- *
- * Six levels for five bands: the first is CLEAR BASS, which Sony's app draws as a
- * separate control. The labels are built with it prepended.
- *
- * A drag sends nothing until release: each write carries the whole curve and takes
- * about a second. [SonyEq.RANGE] is the vendor app's axis; no frame declares a
- * range.
- */
+/** [onYes], behind a question: call what this returns to ask it. */
 @Composable
-internal fun EqBands(address: String, eq: EqSetting, bands: List<Int>, actions: SettingActions) {
-    val names = listOf("clear bass") + bands.map(::hz)
-    // Keyed on the setting: when a write lands or is contradicted, the device's value
-    // replaces the dragged one.
-    var dragged by remember(eq) { mutableStateOf<List<Int>?>(null) }
-    val shown = dragged ?: eq.levels
-    shown.forEachIndexed { i, level ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                names.getOrElse(i) { "band ${i + 1}" },
-                modifier = Modifier.width(76.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Slider(
-                value = level.toFloat(),
-                onValueChange = { v ->
-                    dragged = shown.toMutableList().also { it[i] = v.roundToInt() }
-                },
-                onValueChangeFinished = { dragged?.let { actions.setEqLevels(address, it) } },
-                valueRange = SonyEq.RANGE.first.toFloat()..SonyEq.RANGE.last.toFloat(),
-                // One stop per whole dB minus the two endpoints, which Slider counts separately.
-                steps = SonyEq.RANGE.count() - 2,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                signed(level),
-                modifier = Modifier.width(36.dp),
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.End,
-            )
+internal fun askFirst(title: String, text: String, yes: String, onYes: () -> Unit): () -> Unit {
+    var asking by remember { mutableStateOf(false) }
+    if (asking) {
+        ConfirmDialog(title, text, yes, onNo = { asking = false }) {
+            asking = false
+            onYes()
         }
     }
+    return { asking = true }
 }
 
-/** Names the direction, which the device's word "Default" hides. */
-internal fun safeHearingLabel(l: JLabSafeHearing.Level): String =
-    when (l) {
-        JLabSafeHearing.Level.DEFAULT -> "default — no limit"
-        JLabSafeHearing.Level.DB_95 -> "95 dB limit"
-        JLabSafeHearing.Level.DB_85 -> "85 dB limit"
-    }
-
-@Composable
-internal fun SettingLabel(title: String, value: String) {
-    Column {
-        Text(title, style = MaterialTheme.typography.labelLarge)
-        Text(
-            value,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/** A switch, or the value with the reason there is no switch. */
-@Composable
-internal fun SettingRow(
-    title: String,
-    value: String,
-    writable: Boolean,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    refusal: RefusalReason? = null,
-    note: String? = null,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // `weight(1f)`, or the label takes its full width and pushes the switch off screen.
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.labelLarge)
-            Text(
-                value,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            RefusedNote(refusal)
-            // Inside the row's Column: as a sibling it sat as close to the next setting's
-            // title as to its own.
-            if (note != null) {
-                Text(
-                    note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (writable) {
-            Switch(checked = checked, onCheckedChange = onChange)
-        }
-    }
-}
-
-/**
- * A sentence under a reading saying what it does not cover. Styled like
- * [RefusedNote]: a limit, not an error.
- */
-@Composable
-internal fun Caveat(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.tertiary,
-    )
-}
-
-/** Whether the row gets a control. */
-internal val Writability.open get() = this == Writability.Writable
-
-/** Why the row has no control, when the device refuses it. */
-internal val Writability.refusal get() = (this as? Writability.Refused)?.reason
-
-/** The one sentence that keeps a missing control from reading as a missing feature. */
-@Composable
-private fun RefusedNote(reason: RefusalReason?) {
-    // Two sentences for two facts; see [RefusalReason].
-    val text =
-        when (reason) {
-            RefusalReason.DEVICE -> {
-                "this pair will not let anything change it — not even its own app"
-            }
-
-            RefusalReason.THIS_APP -> {
-                "the headphones ignore this from us; their own app can still change it"
-            }
-
-            null -> {
-                return
-            }
-        }
-    Text(
-        text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.tertiary,
-    )
-}
-
-/** Bose Music's four buttons, with the values it sends. */
-internal val BOSE_TONE =
-    listOf(
-        "Flat" to BoseBands(0, 0, 0),
-        "Bass boost" to BoseBands(bass = 8, mid = 0, treble = 0),
-        "Treble boost" to BoseBands(bass = 0, mid = 0, treble = 6),
-    )
-
-internal fun signed(v: Int) = if (v > 0) "+$v" else "$v"
-
-/**
- * A gain as an equaliser draws it: `+4`, `-1.5`, `0`. No locale decimal comma, to
- * match the band labels (`2.5k`).
- */
-internal fun db(v: Float): String {
-    val whole = v.toInt()
-    val text = if (v == whole.toFloat()) "$whole" else String.format(Locale.ROOT, "%.1f", v)
-    return if (v > 0) "+$text" else text
-}
-
-/** A band centre as the vendor app labels it: `400`, `1k`, `2.5k`, `16k`. Integer arithmetic. */
-internal fun hz(v: Int): String =
-    when {
-        v < 1000 -> "$v"
-        v % 1000 == 0 -> "${v / 1000}k"
-        else -> "${v / 1000}.${v % 1000 / 100}k"
-    }
-
-/** Bose's standby timer in the vendor's words; zero is "never". */
-internal fun standbyLabel(minutes: Int) =
-    when {
-        minutes == 0 -> "never"
-        minutes >= 60 && minutes % 60 == 0 -> "${minutes / 60} hr"
-        else -> "$minutes min"
-    }
-
-/**
- * An idle timeout as the vendor app words it: "30 min", "1 hr", "2 hr". Other
- * values fall back to minutes, unrounded.
- */
-internal fun idleLabel(minutes: Int) =
-    if (minutes >= 60 && minutes % 60 == 0) "${minutes / 60} hr" else "$minutes min"
-
-/**
- * Picks what a control does, from [GestureAction.offerable], never
- * [GestureAction.entries] (which includes the volume actions). "nothing" is
- * offered: clearing is safe, since a refusal clears anyway.
- */
-@Composable
-internal fun GesturePicker(
-    gesture: Gesture,
-    current: GestureAction?,
-    onPick: (GestureAction) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(gesture.label) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                // Says the cost; the vendor app never offers an action the device declines.
-                Text(
-                    "These headphones accept a different set for each control, and there " +
-                        "is no way to ask which. A refused one is put back.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                for (a in GestureAction.offerable) {
-                    Text(
-                        if (a == current) "${a.label}  ·  now" else a.label,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(a) }
-                                // Roomier than the list: a mis-tap here writes to the headphones.
-                                .padding(vertical = 12.dp),
-                    )
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-internal fun autoOffLabel(m: AutoOff) =
-    when (m) {
-        AutoOff.NEVER -> "Never"
-        AutoOff.WHEN_REMOVED -> "When taken off"
-    }
-
-internal fun qualityLabel(m: SoundQuality) =
-    when (m) {
-        SoundQuality.QUALITY -> "Quality (LDAC)"
-        SoundQuality.STABLE -> "Stable connection"
-    }
-
-/** `HEAR_BATTERY_LEVEL` is not a thing to show anyone. */
-internal fun prettyAction(name: String) =
-    name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
-
-/**
- * Types a new name for the headphones. Starts with the current name (renaming is
- * usually editing); confirm is disabled for an empty name, which `BoseName.set`
- * would refuse.
- */
+/** Types a new name, starting from the current one: renaming is usually editing. */
 @Composable
 internal fun RenameDialog(current: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var text by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename") },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                label = { Text("name") },
-            )
-        },
+        text = { OutlinedTextField(text, onValueChange = { text = it }, singleLine = true) },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(text.trim()) },
@@ -375,3 +478,17 @@ internal fun RenameDialog(current: String, onDismiss: () -> Unit, onConfirm: (St
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+internal fun signed(v: Int) = if (v > 0) "+$v" else "$v"
+
+/** A band centre: `400 Hz`, `1 kHz`, `2.5 kHz`. Integer arithmetic. */
+internal fun hz(v: Int): String =
+    when {
+        v < 1000 -> "$v Hz"
+        v % 1000 == 0 -> "${v / 1000} kHz"
+        else -> "${v / 1000}.${v % 1000 / 100} kHz"
+    }
+
+/** `HEAR_BATTERY_LEVEL` as a person would write it. */
+internal fun words(name: String) =
+    name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }

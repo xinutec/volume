@@ -136,7 +136,7 @@ class ThothTest {
         assertNull(c.raw)
         assertNull(c.steps)
         assertFalse(c.reachable)
-        assertEquals("off", c.note)
+        assertEquals("Off", c.note)
     }
 
     @Test
@@ -144,14 +144,14 @@ class ThothTest {
         val c = one("""{"host":"picade0","status":"no-control"}""")
         assertTrue(c.reachable)
         assertEquals(100, c.percent)
-        assertEquals("silent since boot — set a level to fix one", c.note)
+        assertEquals("Silent since it started. Set a level.", c.note)
     }
 
     @Test
     fun `an unverified cabinet is surfaced, not folded into off`() {
         val c = one("""{"host":"picade0","status":"unverified"}""")
         assertFalse(c.reachable)
-        assertEquals("host key not known", c.note)
+        assertEquals("Its key is not known to the Mac", c.note)
     }
 
     /** An unknown status does not read as "off". */
@@ -160,7 +160,7 @@ class ThothTest {
         val c = one("""{"host":"picade0","status":"rebooting"}""")
         assertEquals(CabinetStatus.UNKNOWN, c.status)
         assertFalse(c.reachable)
-        assertEquals("unrecognised status", c.note)
+        assertEquals("Unknown state", c.note)
     }
 
     private fun one(json: String) = ThothWire.cabinet(json)
@@ -300,8 +300,8 @@ class ThothTest {
 
     @Test
     fun `the sentences name where it looked`() {
-        assertEquals("Looking for the Mac at h…", ThothScreen.looking("h").trouble)
-        assertEquals("Not reachable at h — off this network?", ThothScreen.away("h").trouble)
+        assertEquals("Looking for the Mac", ThothScreen.looking("h").trouble)
+        assertEquals("Not on this network", ThothScreen.away("h").trouble)
     }
 
     /** Reached, but the pair read failed alone: shown as away, not an empty card. */
@@ -309,21 +309,12 @@ class ThothTest {
     fun `live with no pair is still trouble`() {
         val s = live().copy(pair = null)
         assertEquals(
-            "Reached ${THOTH_DEFAULT_HOST}, but it did not describe its speakers",
+            "The Mac answered, but not about its speakers",
             s.trouble,
         )
     }
 
     // ---- odds and ends -----------------------------------------------------
-
-    @Test
-    fun `balance is the two controls summed and clamped`() {
-        assertEquals(0.0, balanceOf(0, 0), 1e-9)
-        assertEquals(0.12, balanceOf(10, 2), 1e-9)
-        assertEquals(-0.12, balanceOf(-10, -2), 1e-9)
-        assertEquals(1.0, balanceOf(100, 20), 1e-9)
-        assertEquals(-1.0, balanceOf(-100, -20), 1e-9)
-    }
 
     @Test
     fun `a typed host reaches the same place however it is typed`() {
@@ -341,11 +332,11 @@ class ThothTest {
     fun `a Mac that answers with something unreadable was reached, not lost`() {
         val looking = ThothScreen.looking("mac:8089")
         assertEquals(
-            "Reached mac:8089, but it did not describe its speakers",
+            "The Mac answered, but not about its speakers",
             looking.afterFailedPoll(reached = true).trouble,
         )
         assertEquals(
-            "Not reachable at mac:8089 — off this network?",
+            "Not on this network",
             looking.afterFailedPoll(reached = false).trouble,
         )
     }

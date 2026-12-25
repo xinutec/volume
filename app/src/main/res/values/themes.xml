@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window before Compose draws; the app's own colours are VolumeTheme's. -->
+    <style name="Theme.Volume" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

@@ -10,29 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenTest {
-    /**
-     * A device with no control channel offers the media volume only when audio goes to
-     * it. Without the active check the slider would move another device's level; without
-     * the state check a drivable pair would get a second volume control.
-     */
+    /** The media volume belongs to whichever device the audio goes to, and to no other. */
     @Test
-    fun `only an undriveable active device owns the media volume`() {
-        val here = DeviceCard("NewPie 32", "aa", DeviceState.NoControl("it said nothing"))
-        // A failed attempt is not a device without a channel: it may have its own volume
-        // commands, and retrying is what helps.
-        val flaky = DeviceCard("QC45", "dd", DeviceState.Unavailable("would not connect"))
-        val driveable = DeviceCard("XM4", "bb", DeviceState.Ready("XM4", emptyList(), null))
-        val idle = DeviceCard("QC45", "cc", DeviceState.Idle)
-        val cards = listOf(here, flaky, driveable, idle)
+    fun `only the active device owns the media volume`() {
+        val speaker = DeviceCard("NewPie 32", "aa", DeviceState.NoControl("it said nothing"))
+        val sony = DeviceCard("XM4", "bb", DeviceState.Ready("XM4", emptyList(), null))
+        val cards = listOf(speaker, sony)
 
-        assertTrue(Screen(cards, activeAddress = "aa").ownsMediaVolume(here))
-
-        assertFalse(Screen(cards).ownsMediaVolume(here))
-        assertFalse(Screen(cards, activeAddress = "dd").ownsMediaVolume(flaky))
-        assertFalse(Screen(cards, activeAddress = "bb").ownsMediaVolume(driveable))
-        assertFalse(Screen(cards, activeAddress = "cc").ownsMediaVolume(idle))
-        // Audio goes to another card, so this slider would move someone else's level.
-        assertFalse(Screen(cards, activeAddress = "cc").ownsMediaVolume(here))
+        assertEquals(
+            listOf(true, false),
+            cards.map(Screen(cards, activeAddress = "aa")::ownsMediaVolume),
+        )
+        assertEquals(
+            listOf(false, true),
+            cards.map(Screen(cards, activeAddress = "bb")::ownsMediaVolume),
+        )
+        assertEquals(listOf(false, false), cards.map(Screen(cards)::ownsMediaVolume))
     }
 
     /** Reconciling carries the address across; a later one replaces it. */
@@ -62,22 +55,22 @@ class ScreenTest {
 
     @Test
     fun `updating one card leaves the others and the order alone`() {
-        val next = screen.with("EC:9A:0C:E0:D2:96", DeviceState.Busy("connecting"))
+        val next = screen.busy("EC:9A:0C:E0:D2:96", "connecting")
         assertEquals(
             listOf("E4:58:BC:3E:9D:AA", "EC:9A:0C:E0:D2:96"),
             next.cards.map { it.address },
         )
-        assertEquals(DeviceState.Idle, next.cards[0].state)
-        assertTrue(next.cards[1].state is DeviceState.Busy)
+        assertEquals(listOf(null, "connecting"), next.cards.map { it.busy })
+        assertEquals(DeviceState.Idle, next.cards[1].state)
     }
 
     /** The device's own name replaces the bonded one and nothing else. */
     @Test
     fun `a rename touches one card and keeps its state`() {
-        val busy = screen.with("E4:58:BC:3E:9D:AA", DeviceState.Busy("reading"))
+        val busy = screen.busy("E4:58:BC:3E:9D:AA", "reading")
         val named = busy.renamed("E4:58:BC:3E:9D:AA", "Example Bose QC35")
         assertEquals("Example Bose QC35", named.cards[0].name)
-        assertTrue(named.cards[0].state is DeviceState.Busy)
+        assertEquals("reading", named.cards[0].busy)
         assertEquals("JLab JBuds Sport ANC 4", named.cards[1].name)
     }
 
@@ -98,7 +91,6 @@ class ScreenTest {
     @Test
     fun `modes are offered only once we know what the device is`() {
         assertTrue(DeviceCard("x", "y", DeviceState.Idle).offer.isEmpty())
-        assertTrue(DeviceCard("x", "y", DeviceState.Busy("scanning")).offer.isEmpty())
         assertTrue(DeviceCard("x", "y", DeviceState.Unavailable("off")).offer.isEmpty())
         assertEquals(
             listOf(AncMode.ANC),
@@ -125,8 +117,7 @@ class ScreenTest {
         val confirmed = Confirmation.Confirmed.note(AncMode.ANC, label)
         val unverifiable = Confirmation.Unverifiable.note(AncMode.ANC, label)
         assertNotEquals(confirmed, unverifiable)
-        assertTrue(unverifiable!!.text.contains("cannot confirm"))
-        assertEquals(NoteKind.CAUTION, unverifiable.kind)
+        assertTrue(unverifiable!!.contains("cannot confirm"))
         assertNull(Confirmation.Unverifiable.resulting(AncMode.ANC))
     }
 
@@ -139,8 +130,7 @@ class ScreenTest {
     @Test
     fun `a contradicted write shows what the device actually says, and as a problem`() {
         val c = Confirmation.Contradicted(AncMode.AMBIENT).note(AncMode.ANC, label)!!
-        assertTrue(c.text.contains("AMBIENT"))
-        assertEquals(NoteKind.PROBLEM, c.kind)
+        assertTrue(c.contains("AMBIENT"))
         assertEquals(
             AncMode.AMBIENT,
             Confirmation.Contradicted(AncMode.AMBIENT).resulting(AncMode.ANC),
@@ -151,7 +141,7 @@ class ScreenTest {
     @Test
     fun `notes use the label the caller supplies`() {
         val c = Confirmation.Contradicted(AncMode.OFF).note(AncMode.ANC, label)!!
-        assertTrue(c.text.contains("Noise cancelling"))
+        assertTrue(c.contains("Noise cancelling"))
     }
 
     @Test
@@ -229,7 +219,7 @@ class ScreenTest {
     /** Updating cards leaves the (absent) reason alone. */
     @Test
     fun `with and renamed preserve the invariant`() {
-        val next = screen.with("E4:58:BC:3E:9D:AA", DeviceState.Busy("x"))
+        val next = screen.busy("E4:58:BC:3E:9D:AA", "x")
         assertNull(next.emptiness)
         assertNull(screen.renamed("E4:58:BC:3E:9D:AA", "n").emptiness)
     }
@@ -263,7 +253,7 @@ class ScreenTest {
     private val ready = DeviceState.Ready("Sony WH-1000XM4", listOf(AncMode.ANC), AncMode.ANC)
 
     private val multipointOff =
-        Settings(listOf(MultipointRow(false, Writability.Refused(RefusalReason.DEVICE))), true)
+        Settings(listOf(MultipointRow(false, writable = false)), true)
 
     @Test
     fun `settings attach to a ready card`() {
@@ -282,24 +272,47 @@ class ScreenTest {
     }
 
     /**
-     * Settings survive Ready -> Busy -> Ready: when they lived on [DeviceState.Ready], every
-     * write erased them and the open section showed a spinner that never resolved.
+     * Being busy takes nothing off the card. When it was a state of its own, every write
+     * removed the mode buttons, and the settings below moved up under the owner's thumb.
      */
     @Test
-    fun `settings survive the busy state that every write passes through`() {
-        val next =
-            screen
-                .with("E4:58:BC:3E:9D:AA", ready)
-                .withSettings("E4:58:BC:3E:9D:AA", multipointOff)
-                .with("E4:58:BC:3E:9D:AA", DeviceState.Busy("setting ambient…"))
-                .with("E4:58:BC:3E:9D:AA", ready)
+    fun `a busy card keeps its modes and its settings, and is busy until told otherwise`() {
+        val address = "E4:58:BC:3E:9D:AA"
+        val at = screen.with(address, ready).withSettings(address, multipointOff)
+        val busy = at.busy(address, "x")
+        assertEquals(at.cards.first().copy(busy = "x"), busy.cards.first())
+        // An answer to one change is not the end of the next.
         assertEquals(
-            false,
-            next.cards
+            "x",
+            busy
+                .with(address, ready)
+                .withSettings(address, multipointOff)
+                .cards
                 .first()
-                .settings
-                ?.get<MultipointRow>()
-                ?.on,
+                .busy,
+        )
+        assertEquals(at.cards.first(), busy.idle(address).cards.first())
+    }
+
+    /** What came of a change stays until the next one, so the same refusal twice is said twice. */
+    @Test
+    fun `the next change clears what came of the last`() {
+        val address = "E4:58:BC:3E:9D:AA"
+        val refused = screen.with(address, ready).noting(address, "Refused.")
+        assertEquals(
+            "Refused.",
+            refused
+                .idle(address)
+                .cards
+                .first()
+                .note,
+        )
+        assertNull(
+            refused
+                .busy(address, "x")
+                .cards
+                .first()
+                .note,
         )
     }
 
@@ -376,15 +389,6 @@ class ScreenTest {
         Settings(listOf(AutoPlayRow(true), AutoPlayRow(false)), true)
     }
 
-    @Test
-    fun `a link is open while Ready or Busy, and shut otherwise`() {
-        assertTrue(DeviceState.Ready(model = "XM4", modes = emptyList(), mode = null).linkOpen)
-        assertTrue(DeviceState.Busy("reading settings…").linkOpen)
-        // Every state, so a newly added state cannot be left out unnoticed.
-        assertFalse(DeviceState.Idle.linkOpen)
-        assertFalse(DeviceState.Unavailable("switched off").linkOpen)
-    }
-
     /**
      * Every row kind is something to show unless it is an action. Fails when a kind is
      * added without a sample here.
@@ -412,7 +416,7 @@ class ScreenTest {
                 AutoPlayRow(true),
                 BalanceRow(Balance(on = false, level = 100)),
                 PsapRow(false),
-                VoicePromptsRow(true, Writability.NoWriter),
+                VoicePromptsRow(true, writable = false),
                 NameRow("Example"),
                 ConnectionsRow(
                     listOf(BoseDevice(address = BoseAddress("aa bb cc dd ee ff"))),
@@ -462,14 +466,14 @@ class ScreenTest {
                 GesturesRow(mapOf(Gesture.LEFT_TAP to GestureAction.ANC_AMBIENT)),
                 VolumeLimitRow(true),
                 CncPersistenceRow(true),
-                MultipointRow(true, Writability.Writable),
-                DseeRow(true, Writability.Writable),
-                PauseOnRemovalRow(true, Writability.Writable),
-                SpeakToChatRow(false, Writability.Writable),
+                MultipointRow(true, writable = true),
+                DseeRow(true),
+                PauseOnRemovalRow(true),
+                SpeakToChatRow(false),
                 ChatDetailRow(ChatDetail(ChatSensitivity.AUTO, false, ModeOutTime.MID)),
-                TouchPanelRow(false, Writability.Writable),
-                VoiceGuidanceRow(false, Writability.Writable),
-                FocusOnVoiceRow(false, Writability.NotNow),
+                TouchPanelRow(false),
+                VoiceGuidanceRow(false),
+                FocusOnVoiceRow(false),
                 AutoOffRow(AutoOff.NEVER),
                 SoundQualityRow(SoundQuality.QUALITY),
                 SonyButtonRow(SonyButton.Action.entries.first(), SonyButton.Action.entries),
@@ -487,14 +491,13 @@ class ScreenTest {
 
     /**
      * Reported and changeable are different: the XM4 answers `d6 d2` and ignores
-     * `d8 d2 01 01`; the QC45 accepts both ([Writability]).
+     * `d8 d2 01 01`; the QC45 accepts both.
      */
     @Test
     fun `a setting can be reported and still not be writable`() {
         val row = multipointOff.get<MultipointRow>()!!
         assertEquals(false, row.on)
-        // The reason is part of the refusal.
-        assertEquals(Writability.Refused(RefusalReason.DEVICE), row.writability)
+        assertFalse(row.writable)
     }
 
     /** A confirmed settings write says nothing: the row shows the new value. */
@@ -507,24 +510,16 @@ class ScreenTest {
     @Test
     fun `a refused setting write names what the device still reports`() {
         val note = Confirmation.Contradicted(false).settingNote { if (it) "on" else "off" }
-        assertEquals(NoteKind.PROBLEM, note?.kind)
-        assertTrue(note!!.text.contains("refused"))
-        assertTrue(note.text.contains("off"))
+        assertTrue(note!!.contains("Refused"))
+        assertTrue(note.contains("off"))
     }
 
     /** "Sent, unverifiable" never renders as success. */
     @Test
-    fun `an unconfirmable setting write is a caution, not silence`() {
-        val note = Confirmation.Unverifiable.settingNote<Boolean> { "$it" }
-        assertEquals(NoteKind.CAUTION, note?.kind)
-    }
-
-    /** A dead link is not reported as a limitation of the headphones. */
-    @Test
-    fun `a read that did not answer is not a device without noise cancelling`() {
-        assertEquals(NoMode.UNANSWERED, noMode(Drivers.BoseQc35, mode = null))
-        assertEquals(NoMode.NO_MODES, noMode(Drivers.BoseRevolve, mode = null))
-        assertNull(noMode(Drivers.BoseQc35, mode = AncMode.ANC))
+    fun `an unconfirmable setting write is not silence`() {
+        assertTrue(
+            Confirmation.Unverifiable.settingNote<Boolean> { "$it" }!!.contains("cannot confirm"),
+        )
     }
 
     /** Every driver either is an ANC driver with modes, or not one at all. */

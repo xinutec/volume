@@ -45,24 +45,26 @@ value class OutFrame internal constructor(
  * in a session whose frames are acked; neither works with a fresh socket per packet.
  */
 interface Transport {
-    /** Write [packet] and return whatever arrived in the reply window. */
-    fun exchange(packet: OutFrame): ByteArray
+    /**
+     * Writes [packet] and returns what arrived in the reply window.
+     *
+     * [done] ends the window as soon as what has arrived holds the answer. Without it the
+     * window lasts until the device has gone quiet, which costs 400 to 500 ms on every read.
+     *
+     * [acksFor] acks each frame while the window is still open. The XM4 is stop-and-wait: it
+     * holds its next DATA frame until the current one is acked. Acking after the window means
+     * one that starts with a volunteered frame holds only that frame, and the session stays
+     * one behind. It gets everything received so far and returns one ack per frame, in order;
+     * the transport sends the ones it has not sent yet.
+     */
+    fun exchange(
+        packet: OutFrame,
+        acksFor: (ByteArray) -> List<OutFrame> = { emptyList() },
+        done: (ByteArray) -> Boolean = { false },
+    ): ByteArray
 
     /** Writes [packet] without waiting, for protocol acks, which draw no reply. */
     fun send(packet: OutFrame)
-
-    /**
-     * [exchange], acking each frame while the window is still open.
-     *
-     * The XM4 is stop-and-wait: it holds its next DATA frame until the current one is
-     * acked. Acking after [exchange] returns means a window that starts with a
-     * volunteered frame holds only that frame, and the session stays one behind.
-     *
-     * [acksFor] gets everything received so far and returns one ack per frame, in order;
-     * the transport sends the ones it has not sent yet. Devices with no acks return an
-     * empty list.
-     */
-    fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray
 
     /**
      * Reads without sending, for frames that were volunteered or arrived late: a

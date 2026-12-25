@@ -37,18 +37,18 @@ object Tap {
     fun load(context: Context): State {
         val adapter =
             context.getSystemService(BluetoothManager::class.java)?.adapter
-                ?: return State(false, "Volume", "no Bluetooth")
+                ?: return State(false, "Volume", "No Bluetooth")
         if (!adapter.isEnabled) return State(false, "Volume", "Bluetooth off")
         val here = drivable(context, adapter)
         val target = OneButton.target(here.map { it.first }, Active.address(context))
         return when {
-            here.isEmpty() -> State(false, "Volume", "nothing connected")
+            here.isEmpty() -> State(false, "Volume", "Nothing connected")
 
             // Refuses rather than guesses: writing to the pair not in your ears would also report
             // success.
-            target == null -> State(false, "Volume", "two connected — open the app")
+            target == null -> State(false, "Volume", "Two connected: open the app")
 
-            else -> State(true, here.first { it.first == target }.second, "tap to change")
+            else -> State(true, here.first { it.first == target }.second, "Tap to change")
         }
     }
 
@@ -58,7 +58,7 @@ object Tap {
     fun next(context: Context): State {
         val adapter =
             context.getSystemService(BluetoothManager::class.java)?.adapter
-                ?: return State(false, "Volume", "no Bluetooth")
+                ?: return State(false, "Volume", "No Bluetooth")
         val here = drivable(context, adapter)
         val target =
             OneButton.target(here.map { it.first }, Active.address(context))
@@ -78,13 +78,13 @@ object Tap {
         Sessions.existing(target)?.let { return exchange(target, it) }
         val device =
             adapter.bondedDevices.orEmpty().firstOrNull { it.address == target }
-                ?: return State(false, "Volume", "no longer bonded")
+                ?: return State(false, "Volume", "No longer paired")
         val uuids =
             device.uuids
                 ?.map { it.uuid.toString() }
                 ?.toSet()
                 .orEmpty()
-        var why = "would not connect"
+        var why = NoLink.REFUSED
         val session =
             Control.connect(
                 context,
@@ -95,8 +95,9 @@ object Tap {
                 resolveLe = { _, advertises ->
                     Scan.find(adapter, advertises, 25_000)?.device
                 },
-                onNote = { why = it },
-            ) ?: return State(false, device.name ?: "Volume", why)
+                onNote = { Log.i(LIVE, "$target: $it") },
+                onFail = { why = it },
+            ) ?: return State(false, device.name ?: "Volume", why.say)
         // Handed to [Sessions], not closed: the screen may want it, and its lease decides.
         Sessions.remember(target, session)
         return exchange(target, session)
@@ -105,7 +106,7 @@ object Tap {
     private fun exchange(target: String, s: Session): State {
         val driver =
             s.headphones.driver as? AncDriver
-                ?: return State(false, s.headphones.model, "no noise cancelling")
+                ?: return State(false, s.headphones.model, "No noise cancelling")
         val current = runCatching { driver.read(s.transport) }.getOrNull()
         val to = OneButton.next(driver.modes.toList(), current)
         val confirmation = runCatching { driver.set(s.transport, to) }.getOrNull()

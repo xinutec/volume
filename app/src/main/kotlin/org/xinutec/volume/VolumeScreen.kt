@@ -1,361 +1,467 @@
 package org.xinutec.volume
 
+import android.Manifest
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.xinutec.volume.protocol.AncMode
+import org.xinutec.volume.protocol.BatteryRow
+import org.xinutec.volume.protocol.BudBatteryRow
+import org.xinutec.volume.protocol.CncRow
 import org.xinutec.volume.protocol.DeviceCard
 import org.xinutec.volume.protocol.DeviceState
 import org.xinutec.volume.protocol.Emptiness
-import org.xinutec.volume.protocol.NoteKind
 import org.xinutec.volume.protocol.Screen
-import kotlin.math.roundToInt
+import org.xinutec.volume.protocol.SettingGroup
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The Mac's page, among pages named by device address. */
+private const val MAC = "mac"
+
+/** The phone's media volume in the phone's own steps, and what sets it. */
+class Media(
+    val step: Int,
+    val steps: Int,
+    val onChange: (Int) -> Unit,
+)
+
+/**
+ * The list, or one device's page. What is being listened to comes first: headphones,
+ * then the Mac's speakers.
+ */
 @Composable
 fun VolumeScreen(
     screen: Screen,
-    onConnect: (String) -> Unit,
-    onSet: (String, AncMode) -> Unit,
     actions: SettingActions,
-    thoth: ThothUi,
-    thothActions: ThothActions,
+    media: Media,
+    mac: ThothUi,
+    macActions: ThothActions,
 ) {
-    // Which sections are open lives here, above the Scaffold and outside the
-    // LazyColumn item: a card's item leaves the list when its device disconnects (a
-    // committed CUSTOM-button change drops the link on purpose), taking any `remember`
-    // with it. Only state out here survives the device going and coming back.
-    val openSections = rememberSaveable { mutableStateListOf<String>() }
-    Scaffold(topBar = { TopAppBar(title = { Text("Volume") }) }) { pad ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(pad),
-            contentPadding =
-                androidx.compose.foundation.layout
-                    .PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    // The last card seen for the open page: some changes drop the link on purpose, and the
+    // page should still be there when the headphones come back. Its settings go: nobody is
+    // there to change them.
+    var last by remember { mutableStateOf<DeviceCard?>(null) }
+    val here = screen.cards.firstOrNull { it.address == open }
+    LaunchedEffect(here) { if (here != null) last = here }
+    val card =
+        here
+            ?: last?.takeIf { it.address == open }?.let {
+                DeviceCard(
+                    it.name,
+                    it.address,
+                    DeviceState.Idle,
+                )
+            }
+    val back = { open = null }
+    BackHandler(card != null || open == MAC) { back() }
+    // Restored to a page whose headphones are not here: the list, and not that page by itself
+    // when they turn up hours later.
+    LaunchedEffect(screen) {
+        if (card == null && open != MAC && screen.emptiness != Emptiness.LOOKING) open = null
+    }
+
+    val said = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    for (c in screen.cards) {
+        key(c.address) {
+            // What came of a change, wherever the page is scrolled to. In a scope of its own: the
+            // next change clears the note, and must not take the words off the screen.
+            LaunchedEffect(c.note) {
+                c.note?.let {
+                    scope.launch {
+                        said.showSnackbar(
+                            it,
+                            duration = SnackbarDuration.Long,
+                        )
+                    }
+                }
+            }
+            c.asking?.let { question ->
+                ConfirmDialog(
+                    c.name,
+                    question,
+                    yes = "Change it",
+                    no = "Leave it",
+                    onNo = { actions.answerButton(c.address, false) },
+                ) { actions.answerButton(c.address, true) }
+            }
+        }
+    }
+    when {
+        open == MAC -> MacPage(mac, macActions, back)
+        card != null -> DevicePage(card, actions, said, back)
+        else -> Home(screen, actions, media, mac, macActions, said) { open = it }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Home(
+    screen: Screen,
+    actions: SettingActions,
+    media: Media,
+    mac: ThothUi,
+    macActions: ThothActions,
+    said: SnackbarHostState,
+    onOpen: (String) -> Unit,
+) {
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Volume") }) },
+        snackbarHost = { SnackbarHost(said) },
+    ) { pad ->
+        PullToRefreshBox(
+            isRefreshing = false,
+            onRefresh = actions::refresh,
+            Modifier.padding(top = pad.calculateTopPadding()),
         ) {
-            item(key = "thoth") { ThothCard(thoth, thothActions, openSections) }
-            val why = screen.emptiness
-            if (why != null) {
-                item(key = "no-headphones") { NoHeadphones(why) }
-            } else {
+            Rows(pad) {
                 items(screen.cards, key = { it.address }) { card ->
-                    // The screen decides whether a slider belongs here: it depends on the card and
-                    // on
-                    // where audio is going ([Screen.ownsMediaVolume]).
-                    DeviceRow(
-                        card,
-                        screen.ownsMediaVolume(card),
-                        onConnect,
-                        onSet,
-                        actions,
-                        openSections,
-                    )
+                    HeadphoneCard(card, media.takeIf { screen.ownsMediaVolume(card) }, actions) {
+                        onOpen(card.address)
+                    }
+                }
+                item(key = MAC) { MacCard(mac, macActions) { onOpen(MAC) } }
+                screen.emptiness?.let { item(key = "none") { NoHeadphones(it, actions::refresh) } }
+            }
+        }
+    }
+}
+
+/** What scrolls: under the gesture bar, with room to end above it. */
+@Composable
+private fun Rows(pad: PaddingValues, content: LazyListScope.() -> Unit) =
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp + pad.calculateBottomPadding()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        content = content,
+    )
+
+/** One pair on the list: charge, noise mode, and its volume when it is the one playing. */
+@Composable
+private fun HeadphoneCard(
+    card: DeviceCard,
+    media: Media?,
+    actions: SettingActions,
+    onOpen: () -> Unit,
+) {
+    val ready = card.state is DeviceState.Ready
+    Panel {
+        Line(
+            card.name,
+            status(card),
+            if (ready) Modifier.clickable(onClick = onOpen) else Modifier,
+        ) {
+            when {
+                ready -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Charge(card)
+                        Icon(
+                            painterResource(R.drawable.ic_settings),
+                            "Settings",
+                            Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                card.busy != null -> {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+
+                card.state !is DeviceState.NoControl -> {
+                    TextButton(
+                        onClick = { actions.connect(card.address) },
+                    ) { Text("Try again") }
                 }
             }
         }
+        CompositionLocalProvider(LocalBusy provides (card.busy != null)) {
+            NoiseModes(card, actions, Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp))
+        }
+        if (media != null) {
+            Level(
+                "Volume",
+                media.step,
+                0..media.steps,
+                text = { "${it * 100 / media.steps}%" },
+                onChange = media.onChange,
+            )
+        }
+    }
+}
+
+/** The noise modes: the device's own where it names them (the QC45), else the common ones. */
+@Composable
+private fun NoiseModes(card: DeviceCard, actions: SettingActions, modifier: Modifier = Modifier) {
+    val own = card.settings?.get<CncRow>()?.cnc
+    val state = card.state as? DeviceState.Ready ?: return
+    if (own != null) {
+        Segments(own.modes, own.current, { it.name }, modifier) {
+            actions.setCncMode(card.address, it.slot)
+        }
+    } else if (state.modes.isNotEmpty()) {
+        Segments(state.modes, state.mode, ::label, modifier) { actions.setMode(card.address, it) }
     }
 }
 
 /**
- * Why there are no headphone cards. A row, not the whole screen: the Mac card
- * above it is most useful in exactly this state.
+ * The line under a name: what is going on, what went wrong, or which model it is when
+ * the name does not say. Nothing about a change on a working device, which would move
+ * every control below it; [Charge] and the bar show that.
  */
-@Composable
-private fun NoHeadphones(why: Emptiness) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (why == Emptiness.LOOKING) {
-            CircularProgressIndicator(Modifier.padding(bottom = 16.dp))
-        }
-        // `textAlign` too: the Text fills the width, so the Column's alignment alone
-        // leaves it left-aligned.
-        Text(
-            reason(why),
-            style = MaterialTheme.typography.bodyLarge,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun DeviceRow(
-    card: DeviceCard,
-    ownsMediaVolume: Boolean,
-    onConnect: (String) -> Unit,
-    onSet: (String, AncMode) -> Unit,
-    actions: SettingActions,
-    openSections: MutableList<String>,
-) {
-    // Held by the caller: this card leaves the list when its device disconnects.
-    val expanded = card.address in openSections
-    // The device is asking: the XM4 will not commit a key-assign change until
-    // answered, and yes drops the audio link, so the owner decides ([DeviceCard.asking]).
-    var confirmOff by remember(card.address) { mutableStateOf(false) }
-    if (confirmOff) {
-        // Says the cost: the app cannot turn them back on.
-        ConfirmDialog(
-            "Switch off ${card.name}?",
-            "They can only be switched back on by hand, on the headphones.",
-            yes = "Switch off",
-            no = "Cancel",
-            onNo = { confirmOff = false },
-        ) {
-            confirmOff = false
-            actions.powerOff(card.address)
-        }
-    }
-    card.asking?.let { question ->
-        ConfirmDialog(
-            card.name,
-            question,
-            yes = "Change it",
-            no = "Leave it",
-            onNo = { actions.answerButton(card.address, false) },
-        ) { actions.answerButton(card.address, true) }
-    }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // The bonded name, which may be anything; the identified model goes underneath
-            // so the owner can still tell which pair this is.
-            Text(
-                card.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            StateLine(card.state, ownsMediaVolume)
-
-            val modes = card.offer
-            if (modes.isNotEmpty()) {
-                // Wraps rather than scrolls: four chips (with TalkThru) do not fit a narrow phone,
-                // and a sideways-scrolling row hides modes.
-                val current = (card.state as? DeviceState.Ready)?.mode
-                Chips(modes, current, ::label, rowGap = 8.dp) { onSet(card.address, it) }
-                // No Connect for [DeviceState.NoControl]: the probe cannot succeed and would
-                // write two Bose frames trying.
-            } else if (card.state is DeviceState.Idle || card.state is DeviceState.Unavailable) {
-                FilterChip(
-                    selected = false,
-                    onClick = { onConnect(card.address) },
-                    label = { Text("Connect") },
-                )
-            }
-
-            // Settings need an open link; [DeviceState.linkOpen] defines it (including Busy).
-            // The section renders from [DeviceCard.settings], which survives Busy, so mid-write
-            // it shows the pre-write values (the new ones are unknown until the refresh) and
-            // the card keeps its height.
-            val open = card.state.linkOpen
-            if (open) {
-                TextButton(
-                    onClick = {
-                        // Opening the section is all this does; the effect below starts the read.
-                        // Starting
-                        // it here too ran every read twice.
-                        if (expanded) {
-                            openSections -= card.address
-                        } else {
-                            openSections += card.address
-                        }
-                    },
-                    contentPadding = PaddingValues(0.dp),
-                ) {
-                    Text(if (expanded) "Hide settings" else "Settings")
-                }
-                if (expanded) {
-                    // The only trigger for the settings read. Keyed on `settings == null`, so a
-                    // completed read stops it and a failed one does not loop.
-                    LaunchedEffect(card.address, card.settings == null) {
-                        if (card.settings == null) actions.loadSettings(card.address)
-                    }
-                    // Dimmed while busy: the spinner is at the top of the card and the tapped row
-                    // may
-                    // be far below it. Without this a two-second write looks like nothing happened.
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier =
-                            Modifier.alpha(if (card.state is DeviceState.Busy) 0.4f else 1f),
-                    ) {
-                        SettingsSection(card.address, card.name, card.settings, actions) {
-                            confirmOff = true
-                        }
-                    }
-                }
+private fun status(card: DeviceCard): String? =
+    when (val s = card.state) {
+        is DeviceState.Ready -> {
+            when {
+                card.busy == null && s.mode == null && s.modes.isNotEmpty() -> "Mode not known"
+                says(card.name, s.model) || says(s.model, card.name) -> null
+                else -> s.model
             }
         }
-    }
-}
 
-/** What the device is doing, or why nothing can be done with it. */
-@Composable
-private fun StateLine(state: DeviceState, ownsMediaVolume: Boolean) {
-    when (val s = state) {
-        is DeviceState.Idle -> {
-            Text(
-                "Not connected",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        is DeviceState.Busy -> {
-            // The spinner is sized to the text line. A default CircularProgressIndicator
-            // (40.dp) made this row ~24.dp taller when busy, pushing every control down
-            // (73 px on a Pixel 9), so a second tap landed where a chip had been. Whatever
-            // this branch draws must match the Ready branch's first line in height.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                CircularProgressIndicator(
-                    Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                )
-                Text(s.what, style = MaterialTheme.typography.bodySmall)
-            }
+        DeviceState.Idle -> {
+            card.busy ?: "Not connected"
         }
 
         is DeviceState.Unavailable -> {
-            Text(
-                s.why,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
+            card.busy ?: s.why
         }
 
         is DeviceState.NoControl -> {
-            // Not the error colour: a fact about the device, not a failed attempt.
-            Text(
-                s.why,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // A device with no control channel that is not the audio output has no volume
-            // to
-            // move; see `Screen.ownsMediaVolume`.
-            if (ownsMediaVolume) {
-                MediaVolumeRow()
-            }
-        }
-
-        is DeviceState.Ready -> {
-            Text(
-                s.model,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // Only shown when something is off; the selected chip already shows success.
-            s.note?.let {
-                Text(
-                    it.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color =
-                        when (it.kind) {
-                            NoteKind.PROBLEM -> MaterialTheme.colorScheme.error
-                            NoteKind.CAUTION -> MaterialTheme.colorScheme.tertiary
-                        },
-                )
-            }
+            s.why
         }
     }
-}
 
-/**
- * A volume slider for a device the app cannot talk to. Moves the phone's media
- * volume, which for an absolute-volume sink is the device's own; re-read on every
- * recomposition because the headset's buttons move it too.
- */
+/** Whether every word of [part] is in [whole], in any case and order. */
+private fun says(whole: String, part: String) =
+    whole.lowercase().split(' ').containsAll(part.lowercase().split(' '))
+
+/** "80%", or each bud's when they report their own; a spinner while the device is busy. */
 @Composable
-private fun MediaVolumeRow() {
-    val context = LocalContext.current
-    val steps = remember { MediaVolume.steps(context) }
-    var percent by remember { mutableIntStateOf(MediaVolume.percent(context) ?: 0) }
-    if (steps <= 0) return
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "Volume",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.weight(0.3f),
-        )
-        Slider(
-            value = percent.toFloat(),
-            onValueChange = {
-                MediaVolume.set(context, it.roundToInt())
-                percent = MediaVolume.percent(context) ?: it.roundToInt()
-            },
-            // Continuous, though the stream is stepped: `steps` would draw 25 ticks. The value
-            // is re-read after each write, so it settles on a real step.
-            valueRange = 0f..100f,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-        )
-        Text("$percent%", style = MaterialTheme.typography.bodyMedium)
+private fun Charge(card: DeviceCard) {
+    if (card.busy != null) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        return
+    }
+    val one = card.settings?.get<BatteryRow>()
+    val buds = card.settings?.get<BudBatteryRow>()?.battery
+    val cells = listOfNotNull(one?.battery, buds?.left, buds?.right)
+    val low = cells.any { it.percent <= 20 && it.charging != true }
+    val text =
+        when {
+            buds != null -> "L ${buds.left.percent}%  R ${buds.right.percent}%"
+
+            one == null -> return
+
+            one.battery.charging == true -> "Charging, ${one.battery.percent}%"
+
+            // Two cups that disagree, and no telling which this is.
+            one.cupsDiffer == true -> "about ${one.battery.percent}%"
+
+            else -> "${one.battery.percent}%"
+        }
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.run { if (low) error else onSurfaceVariant },
+    )
+}
+
+/** Everything one device has, by section. */
+@Composable
+private fun DevicePage(
+    card: DeviceCard,
+    actions: SettingActions,
+    said: SnackbarHostState,
+    onBack: () -> Unit,
+) = Page(card.name, status(card), card.busy != null, onBack, actions::refresh, said, {
+    Charge(card)
+}) {
+    val settings = card.settings
+    val groups = settings?.rows.orEmpty().groupBy { it.kind.group }
+    val modes = (card.state as? DeviceState.Ready)?.modes.orEmpty()
+    for (g in SettingGroup.entries) {
+        val rows = groups[g].orEmpty()
+        val noise = g == SettingGroup.NOISE && modes.isNotEmpty()
+        if (rows.isEmpty() && !noise) continue
+        item(key = g) {
+            Group(title(g)) {
+                if (g ==
+                    SettingGroup.NOISE
+                ) {
+                    NoiseModes(card, actions, Modifier.padding(16.dp, 12.dp))
+                }
+                for (row in rows) key(row.kind) { SettingRow(row, card, actions) }
+            }
+        }
+    }
+    if (card.state is DeviceState.Idle && card.busy == null) {
+        item(key = "gone") {
+            Text("This page comes back when they do.", Modifier.padding(horizontal = 16.dp))
+        }
+    }
+    if (settings != null && !settings.any && card.busy == null) {
+        item(key = "nothing") {
+            Text(
+                if (settings.attempted) {
+                    "The headphones did not answer. Pull down to try again."
+                } else {
+                    "Nothing beyond noise control is known for this pair."
+                },
+                Modifier.padding(horizontal = 16.dp),
+            )
+        }
     }
 }
 
-/**
- * What an empty list means. Each case names what the owner can act on: the radio,
- * the permission, or the switch on the headphones.
- */
+/** A page with a way back, and a bar at the top while something is under way. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Page(
+    title: String,
+    under: String?,
+    busy: Boolean,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    said: SnackbarHostState = remember { SnackbarHostState() },
+    end: @Composable () -> Unit = {},
+    content: LazyListScope.() -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (under !=
+                                null
+                            ) {
+                                Text(under, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                        ) { Icon(painterResource(R.drawable.ic_back), "Back") }
+                    },
+                    actions = { Box(Modifier.padding(end = 16.dp)) { end() } },
+                )
+                // Its height is kept while idle, so nothing below moves.
+                Box(
+                    Modifier.height(4.dp),
+                ) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+        },
+        snackbarHost = { SnackbarHost(said) },
+    ) { pad ->
+        CompositionLocalProvider(LocalBusy provides busy) {
+            PullToRefreshBox(
+                isRefreshing = false,
+                onRefresh,
+                Modifier.padding(top = pad.calculateTopPadding()),
+            ) { Rows(pad, content) }
+        }
+    }
+}
+
+/** Why there are no headphones, with what can be done about it. */
+@Composable
+private fun NoHeadphones(why: Emptiness, onAllowed: () -> Unit) {
+    val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { onAllowed() }
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (why == Emptiness.LOOKING) CircularProgressIndicator()
+        Text(
+            reason(why),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (why == Emptiness.NOT_PERMITTED) {
+            TextButton(
+                onClick = {
+                    ask.launch(
+                        arrayOf(
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                            Manifest.permission.BLUETOOTH_SCAN,
+                        ),
+                    )
+                },
+            ) { Text("Allow") }
+        }
+    }
+}
+
+/** What an empty list means, in terms of what its owner can act on. */
 fun reason(e: Emptiness): String =
     when (e) {
-        Emptiness.LOOKING -> "Looking for your headphones…"
+        Emptiness.LOOKING -> "Looking for your headphones"
         Emptiness.NO_ADAPTER -> "This phone has no Bluetooth."
         Emptiness.BLUETOOTH_OFF -> "Bluetooth is off."
         Emptiness.NOT_PERMITTED -> "Volume needs Bluetooth permission to see your headphones."
-        Emptiness.NONE_BONDED -> "No headphones paired with this phone yet."
-        Emptiness.NONE_CONNECTED -> "No headphones switched on. Turn a pair on and it appears here."
-        Emptiness.NONE_DRIVABLE -> "What is connected is not something this app can drive."
+        Emptiness.NONE_BONDED -> "No headphones are paired with this phone yet."
+        Emptiness.NONE_CONNECTED -> "No headphones on. Switch a pair on and it appears here."
+        Emptiness.NONE_DRIVABLE -> "What is connected is not something this app can control."
     }
 
-/** The vendors' words for each mode. Public because `:protocol` decides when to say them. */
+/** The word for each mode, short enough for four side by side. */
 fun label(m: AncMode): String =
     when (m) {
         AncMode.OFF -> "Off"
-
-        AncMode.ANC -> "Noise cancelling"
-
-        // Bose Connect's word for the QC35's weaker cancelling; nothing is passed through
-        // (AncMode.ANC_LOW).
-        AncMode.ANC_LOW -> "Low"
-
+        AncMode.ANC -> "ANC"
+        AncMode.ANC_LOW -> "ANC low"
         AncMode.AMBIENT -> "Ambient"
-
         AncMode.TALK_THRU -> "TalkThru"
     }

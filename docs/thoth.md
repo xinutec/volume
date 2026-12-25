@@ -1,6 +1,6 @@
 # The Mac's audio — the thoth contract
 
-The app's top card is not a headphone. It drives **thoth**, a small Swift service on
+The app's last card is not a headphone. It drives **thoth**, a small Swift service on
 the Mac that owns the room's speakers, the default microphone and the arcade
 cabinets' volume, and answers HTTP on the LAN. Measured against the live service on
 2026-09-04; re-measure if that service changes.
@@ -17,9 +17,8 @@ handler, next to the headphone controls that are native anyway.
 
 ⚠ **This is a SECOND client, and the web app is not being replaced by it.** thoth
 serves the same Angular UI from memory on the same port; a browser or a Mac reaches it
-exactly as before. So the API is the seam, and changes to it stay ADDITIVE — the
-`ceiling` field this client needs was added as a new key for that reason, and a change
-that would break the web UI to suit this card is the wrong trade.
+exactly as before. So the API is the seam, and changes to it stay ADDITIVE: a change that
+would break the web UI to suit this card is the wrong trade.
 
 ⚠ **This is not the speaker support that `README.md` puts out of scope.** That
 decision is about *Bluetooth* speakers driven over a vendor protocol — a Revolve on
@@ -46,7 +45,7 @@ navigation or route changes to trace.
 ### The pair
 
 ```json
-{"active":true,"balance":0,"ceiling":0.65,"left":"…","right":"…",
+{"active":true,"balance":0,"left":"…","right":"…",
  "stereo":false,"volume":0.5199999809265137}
 ```
 
@@ -58,8 +57,8 @@ and they shape the whole client:
 - **Anything changed elsewhere exists only until re-read.** The Mac's own Sound
   settings, a browser, another phone. Hence a poll rather than a subscription.
 - **A poll that overlaps a drag drags the thumb backwards**, because it answers with
-  the level from before the write landed. Hence `ThothController.idle()`: no poll
-  while a change is pending, in flight, or less than 2.5 s old.
+  the level from before the write landed. Hence `ThothController.idle()`: an answer is
+  dropped while a change is pending, in flight, or less than 2.5 s old.
 
 ### The cabinets
 
@@ -68,9 +67,8 @@ and they shape the whole client:
              {"host":"picade3","status":"offline"}]}
 ```
 
-⚠ **`ceiling` here is a scale, not a bound** — the ALSA step count `raw` is measured
-against. It is parsed into `ThothCabinet.steps` for exactly that reason; the identically
-named field on the pair is a hearing limit and they must never be confused.
+**`ceiling` here is a scale, not a bound**: the ALSA step count `raw` is measured
+against. It is parsed into `ThothCabinet.steps` for that reason.
 
 ⚠ **`raw` and `volume` are read through `has()`, not `optInt`/`optDouble`.** picade0 in
 the capture above is online at raw 0 — a real reading of silence. `optInt` returns 0
@@ -79,33 +77,6 @@ and the honest reading would have been discarded as missing.
 
 Cabinets that are off are **listed, not omitted**: the rows are the fleet, and a
 missing row reads as a cabinet nobody knows about.
-
-## The volume ceiling
-
-thoth refuses any request above `VolumeCeiling.max`, currently `0.65`, and **refuses
-rather than clamps** — a silent clamp makes every later read agree with the smaller
-number, so nobody learns the bound exists. The refusal is a 400 whose body is a
-sentence:
-
-```
-volume 0.9 exceeds the ceiling of 0.65 — thoth will not set a level that loud (see #787)
-```
-
-Three things this client does about it, and each is a decision in `:protocol`:
-
-1. **It reads the ceiling; it does not carry one.** `ceiling` on the pair state is
-   there so a client can bound its own controls. ⚠ A second written-down copy of a
-   hearing limit is a copy that drifts out of step with the one actually enforced —
-   the field was added to thoth for this, and the client has no fallback constant.
-2. **A server that publishes no ceiling bounds the control at the level it is already
-   at.** Not "unbounded", and not a guessed 0.65: it can be turned down and never up.
-3. **A level already above the ceiling bounds the control at that level, not at the
-   ceiling.** Clamping to 65 would make a press of volume-UP quietly turn the speakers
-   *down* by fifteen points, and putting a level back where it already was is not
-   raising it.
-
-The 400's body reaches the card verbatim (`ThothScreen.refusal`). A client that
-swallowed it would restore exactly the silence the refusal exists to break.
 
 ## Shape of the code
 
@@ -132,15 +103,21 @@ bodies captured from the live service with `curl`.
   The artifact is on both modules' *test* classpaths, because the mockable `android.jar`
   throws on every `org.json` call.
 - **A non-2xx body is on `errorStream`.** `inputStream` throws for it. Reading the
-  wrong stream turns the ceiling's explanatory sentence into a bare status code.
+  wrong stream turns the server's explanatory sentence into a bare status code.
 
-### The thread
+### The threads
 
-`ThothController` has **its own executor, not `Sessions.work`**. That one is
+`ThothController` has **its own threads, not `Sessions.work`**. That one is
 single-threaded because two Bluetooth connects contend for the radio, and the JBL's LE
-scan can hold it for twenty-five seconds — a poll queued behind that would freeze this
-card for the length of a headphone connect, and a connect queued behind a stalled HTTP
-read would be worse.
+scan can hold it for twenty-five seconds.
+
+Changes go out on one thread, and each kind of read has another, because **no change may
+wait for a read**. The cabinets are the reason: thoth asks them over SSH, retries one that
+is off every 30 s and gives it 3 s to answer, and on a busy Mac the whole check has taken
+over 6 s. When it shared a thread with the speakers, it held their volume up for that long,
+and a check that ran out of time took them off the card.
+
+One unanswered poll is forgiven; two in a row put the card away.
 
 ## What is not here
 

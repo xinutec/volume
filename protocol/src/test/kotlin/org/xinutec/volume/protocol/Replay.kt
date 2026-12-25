@@ -48,13 +48,17 @@ class Replay(
      * Acks go into [sent] after the packet that drew the reply and before the next, as a
      * real transport sends them (on the wire, mid-window).
      */
-    override fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray {
-        val reply = exchange(packet)
+    override fun exchange(
+        packet: OutFrame,
+        acksFor: (ByteArray) -> List<OutFrame>,
+        done: (ByteArray) -> Boolean,
+    ): ByteArray {
+        val reply = replyTo(packet)
         acksFor(reply).forEach(::send)
         return reply
     }
 
-    override fun exchange(packet: OutFrame): ByteArray {
+    private fun replyTo(packet: OutFrame): ByteArray {
         val hex = Hex.format(packet.bytes)
         sent += hex
         check(at < steps.size) { "unexpected extra exchange: $hex" }

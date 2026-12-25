@@ -4,34 +4,21 @@ import android.content.Context
 import android.media.AudioManager
 
 /**
- * The phone's media level as a percentage. For an absolute-volume Bluetooth sink this
- * is the device's own volume, so a card without a control channel can still have a real
- * slider. The stream is stepped (25 on a Pixel 9), so percentages do not round-trip
- * exactly (62% reads back as 60%).
+ * The phone's media level, in the phone's own steps (25 on a Pixel): a percentage in
+ * between would show a level the phone does not have. For an absolute-volume Bluetooth
+ * sink this is the device's own volume, so the slider on its card is a real one.
  */
 object MediaVolume {
-    /** The level 0 to 100, or null without an audio service. */
-    fun percent(context: Context): Int? {
-        val audio = context.getSystemService(AudioManager::class.java) ?: return null
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max <= 0) return null
-        return audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
-    }
+    /** Sent on every change, the headphones' own buttons included. Not in the SDK, but long stable. */
+    const val CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 
-    /** How many steps the stream has. */
-    fun steps(context: Context): Int =
-        context
-            .getSystemService(
-                AudioManager::class.java,
-            )?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            ?: 0
+    private fun audio(context: Context) = context.getSystemService(AudioManager::class.java)
 
-    /** Sets the level 0 to 100, without `FLAG_SHOW_UI`: the system panel would cover the slider. */
-    fun set(context: Context, percent: Int) {
-        val audio = context.getSystemService(AudioManager::class.java) ?: return
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max <= 0) return
-        val step = (percent.coerceIn(0, 100) * max + 50) / 100
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, step.coerceIn(0, max), 0)
-    }
+    fun step(context: Context): Int = audio(context).getStreamVolume(AudioManager.STREAM_MUSIC)
+
+    fun steps(context: Context): Int = audio(context).getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+    /** Without `FLAG_SHOW_UI`: the system panel would cover the slider. */
+    fun set(context: Context, step: Int) =
+        audio(context).setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
 }

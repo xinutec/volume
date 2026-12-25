@@ -64,14 +64,10 @@ import org.xinutec.volume.protocol.LowVolumeEqRow
 import org.xinutec.volume.protocol.MultipointDriver
 import org.xinutec.volume.protocol.MultipointRow
 import org.xinutec.volume.protocol.NameRow
-import org.xinutec.volume.protocol.NoMode
-import org.xinutec.volume.protocol.Note
-import org.xinutec.volume.protocol.NoteKind
 import org.xinutec.volume.protocol.PauseOnRemovalRow
 import org.xinutec.volume.protocol.PowerOffRow
 import org.xinutec.volume.protocol.PresetEqRow
 import org.xinutec.volume.protocol.PsapRow
-import org.xinutec.volume.protocol.RefusalReason
 import org.xinutec.volume.protocol.Registry
 import org.xinutec.volume.protocol.SafeHearingRow
 import org.xinutec.volume.protocol.Screen
@@ -108,14 +104,13 @@ import org.xinutec.volume.protocol.VoiceAwareRow
 import org.xinutec.volume.protocol.VoiceGuidanceRow
 import org.xinutec.volume.protocol.VoicePromptsRow
 import org.xinutec.volume.protocol.VolumeLimitRow
-import org.xinutec.volume.protocol.Writability
-import org.xinutec.volume.protocol.noMode
 import org.xinutec.volume.protocol.note
 import org.xinutec.volume.protocol.resulting
 import org.xinutec.volume.protocol.set
 import org.xinutec.volume.protocol.setEq
 import org.xinutec.volume.protocol.setMultipoint
 import org.xinutec.volume.protocol.settingNote
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Log tag for whether the screen follows the radio and which broadcast drives it.
@@ -142,12 +137,50 @@ class DeviceController(
     private val work = Sessions.work
     private var screen = Screen(emptyList(), Emptiness.LOOKING)
 
+    /** How much was asked of each device and is not done yet. */
+    private val asked = ConcurrentHashMap<String, Int>()
+
+    /**
+     * The session each card's settings were read in. Another one means the device was away
+     * since, and may have changed. Touched only on [work].
+     */
+    private val readIn = mutableMapOf<String, Session>()
+
+    /**
+     * Runs [body] on the one thread, holding the device's lease ([Sessions]).
+     *
+     * The card is busy until everything asked of the device is done, not until this is: after
+     * two quick taps it would otherwise show, between them, what the device had before the
+     * second. A failure that is not a refused value means the link is gone.
+     */
+    private fun ask(address: String, body: () -> Unit) {
+        asked.merge(address, 1, Int::plus)
+        work.execute {
+            try {
+                Sessions.holding(address, body)
+            } catch (e: IllegalArgumentException) {
+                // A builder refused the value before any frame was sent, so the link is fine.
+                emit(screen.noting(address, "Not sent: ${e.message}"))
+            } catch (e: Exception) {
+                Log.i(LIVE, "lost $address: $e")
+                drop(address)
+                update(address, DeviceState.Unavailable("Lost the connection"))
+            } finally {
+                asked.computeIfPresent(address) { _, n -> (n - 1).takeIf { it > 0 } }
+                if (!asked.containsKey(address)) {
+                    Log.i(LIVE, "$address: done")
+                    emit(screen.idle(address))
+                }
+            }
+        }
+    }
+
     /**
      * The tile changed a mode: re-read that card. Not copied from the tile, whose
      * result may have been `Unverifiable`. The session is already open.
      */
     private val watcher: (String) -> Unit = { address ->
-        work.execute { Sessions.existing(address)?.let { describe(address, it) } }
+        ask(address) { Sessions.existing(address)?.let { describe(address, it) } }
     }
 
     init {
@@ -159,7 +192,10 @@ class DeviceController(
      * listed: the owner opened the app to change something, and most devices open in
      * about a second.
      */
-    fun refresh() =
+    override fun refresh() = list(reread = true)
+
+    /** The list as the radio has it now; [reread] asks the devices already on it again too. */
+    private fun list(reread: Boolean) =
         work.execute {
             val adapter = adapter ?: return@execute emit(Screen(emptyList(), Emptiness.NO_ADAPTER))
             // Check first: `bondedDevices` returns an empty set, not an error, while the radio is
@@ -202,17 +238,25 @@ class DeviceController(
             )
             // Close sockets for devices that went away.
             Sessions.held().filterNot { a -> listed.any { it.address == a } }.forEach(::drop)
-            // One at a time: concurrent connects contend for the radio.
-            listed.forEach { holding(it.address) { openIfNeeded(it.address) } }
+            // One at a time: concurrent connects contend for the radio. Every mode first, then the
+            // settings, so no card's buttons wait for another's equaliser.
+            listed.forEach { ask(it.address) { open(it.address, reread) } }
+            listed.forEach {
+                ask(it.address) {
+                    val s = Sessions.existing(it.address)
+                    if (s != null && (reread || readIn[it.address] !== s)) load(it.address, s)
+                }
+            }
         }
 
     /**
-     * A device came or went: re-read the whole list. ACL events arrive for unrelated
-     * devices, and a profile can connect after the ACL does.
+     * A device came or went: list again. ACL events arrive for unrelated devices, and a
+     * profile can connect after the ACL does. One pair connecting sends several of these,
+     * so what is already read is left alone.
      */
     fun onLinkChanged(address: String, dropSession: Boolean = true) {
         if (dropSession) drop(address)
-        refresh()
+        list(reread = false)
     }
 
     /**
@@ -228,66 +272,29 @@ class DeviceController(
         return Registry.drivable(d.name.orEmpty(), uuids, d.bluetoothClass?.deviceClass ?: 0)
     }
 
-    fun connect(address: String) = work.execute { holding(address) { openIfNeeded(address) } }
+    override fun connect(address: String) =
+        ask(address) { open(address)?.let { load(address, it) } }
 
-    /** Brackets the lease; see [Sessions]. */
-    private fun <T> holding(address: String, body: () -> T): T = Sessions.holding(address, body)
-
-    fun set(address: String, mode: AncMode) =
-        work.execute {
-            holding(address) { drive(address, mode) }
+    override fun setMode(address: String, mode: AncMode) =
+        ask(address) {
+            val s = open(address) ?: return@ask
+            val anc = s.can<AncDriver>() ?: return@ask
+            busy(address, "Setting ${label(mode)}")
+            val c = anc.set(s.transport, mode)
+            update(address, DeviceState.Ready(s.headphones.model, s.offered, c.resulting(mode)))
+            emit(screen.noting(address, c.note(mode, ::label)))
         }
-
-    private fun drive(address: String, mode: AncMode) {
-        val s = openIfNeeded(address) ?: return
-        val anc = s.can<AncDriver>() ?: return
-        val was = (card(address)?.state as? DeviceState.Ready)?.mode
-        update(address, DeviceState.Busy("setting ${mode.name.lowercase()}…"))
-        val result = runCatching { anc.set(s.transport, mode) }
-        result.onFailure {
-            if (it is IllegalArgumentException) {
-                update(address, DeviceState.Ready(s.headphones.model, s.offered, was, refused(it)))
-                return
-            }
-            drop(address)
-            update(address, DeviceState.Unavailable("lost the connection: ${it.message}"))
-        }
-        val c = result.getOrNull() ?: return
-        update(
-            address,
-            DeviceState.Ready(
-                s.headphones.model,
-                s.offered,
-                c.resulting(mode),
-                c.note(mode, ::label),
-            ),
-        )
-    }
 
     /**
-     * Reads everything a device has beyond ANC. On demand, not on connect: the XM4 takes
-     * about three seconds. Reads only, so safe on a pair someone is wearing.
+     * Reads everything a device has beyond its mode. Reads only, so safe on a pair someone
+     * is wearing.
      */
-    override fun loadSettings(address: String) =
-        work.execute {
-            holding(address) {
-                val s = openIfNeeded(address) ?: return@holding
-                // Kept, not re-read: `openIfNeeded` just read the mode and name, and on the QC45
-                // the settings read below covers both.
-                val ready = screen.cards.firstOrNull { it.address == address }?.state
-                update(address, DeviceState.Busy("reading settings…"))
-                val settings = runCatching { readSettings(s) }.getOrNull()
-                if (settings == null) {
-                    drop(address)
-                    update(address, DeviceState.Unavailable("lost the connection while reading"))
-                    return@holding
-                }
-                // Back to Ready before attaching, or `withSettings` drops the read on a Busy card.
-                // Asks the device only when there was no Ready state to keep.
-                if (ready is DeviceState.Ready) update(address, ready) else describe(address, s)
-                emit(screen.withSettings(address, settings))
-            }
-        }
+    private fun load(address: String, s: Session) {
+        busy(address, "Reading its settings")
+        val settings = readSettings(s)
+        readIn[address] = s
+        emit(screen.withSettings(address, settings))
+    }
 
     /**
      * Every row this device answers for, in one pass. Each branch reads into locals in
@@ -299,9 +306,7 @@ class DeviceController(
         val rows: List<Setting?> =
             when (val d = s.headphones.driver) {
                 is Drivers.SonyXm4 -> {
-                    // One read for the value and whether it can be set
-                    // ([Drivers.SonyXm4.readFocus]).
-                    val focus = d.readFocus(t)
+                    val focus = d.readFocusOnVoice(t)
                     val eq = d.readEq(t)
                     val bands = d.bands(t)
                     val multipoint = d.readMultipoint(t)
@@ -318,28 +323,25 @@ class DeviceController(
                     val codec = d.readCodec(t)
                     val chatDetail = d.readChatDetail(t)
                     val presets = d.readEqPresets(t).ifEmpty { SonyEqPresets.SEEN }
-                    val w = Writability.Writable
                     listOf(
                         eq?.let { PresetEqRow(it, bands, presets, SonyEqPresets.NAMES) },
                         multipoint?.let {
-                            MultipointRow(it, Writability.Refused(RefusalReason.DEVICE))
+                            MultipointRow(it, writable = false)
                         },
                         autoOff?.let(::AutoOffRow),
                         quality?.let(::SoundQualityRow),
                         // Writable once the alert the write waits on is subscribed to.
                         button?.let { SonyButtonRow(it, buttonOptions) },
-                        battery?.let { BatteryRow(it) },
-                        dsee?.let { DseeRow(it, w) },
-                        pause?.let { PauseOnRemovalRow(it, w) },
-                        chat?.let { SpeakToChatRow(it, w) },
-                        touch?.let { TouchPanelRow(it, w) },
-                        guidance?.let { VoiceGuidanceRow(it, w) },
+                        battery?.let(::BatteryRow),
+                        dsee?.let(::DseeRow),
+                        pause?.let(::PauseOnRemovalRow),
+                        chat?.let(::SpeakToChatRow),
+                        touch?.let(::TouchPanelRow),
+                        guidance?.let(::VoiceGuidanceRow),
                         codec?.let(::CodecRow),
                         PowerOffRow,
                         chatDetail?.let(::ChatDetailRow),
-                        focus.on?.let {
-                            FocusOnVoiceRow(it, if (focus.settable) w else Writability.NotNow)
-                        },
+                        focus?.let(::FocusOnVoiceRow),
                     )
                 }
 
@@ -361,7 +363,7 @@ class DeviceController(
                             BoseVoicePrompts.enabled(p)?.let {
                                 VoicePromptsRow(
                                     it,
-                                    Writability.Writable,
+                                    writable = true,
                                     BoseVoicePromptLanguage.of(p),
                                     BoseVoicePrompts.supported(p),
                                 )
@@ -391,7 +393,7 @@ class DeviceController(
                         } else {
                             null
                         },
-                        battery?.let { BatteryRow(it) },
+                        battery?.let(::BatteryRow),
                     )
                 }
 
@@ -404,9 +406,11 @@ class DeviceController(
                     // button
                     // changes the selection.
                     val cnc = Drivers.BoseQc45.readModes(t)
+                    val battery = BoseBattery.state(t.exchange(BoseBattery.get()))
                     listOf(
+                        battery?.let(::BatteryRow),
                         all?.tone?.let(::ToneRow),
-                        all?.multipoint?.let { MultipointRow(it, Writability.Writable) },
+                        all?.multipoint?.let { MultipointRow(it, writable = true) },
                         all?.cncPersistence?.let(::CncPersistenceRow),
                         all?.button?.let(::BoseButtonRow),
                         cnc?.let(::CncRow),
@@ -453,7 +457,7 @@ class DeviceController(
                         balance?.let(::BalanceRow),
                         psap?.let(::PsapRow),
                         advancedAnc?.let(::AdvancedAncRow),
-                        prompts?.let { VoicePromptsRow(it, Writability.NoWriter) },
+                        prompts?.let { VoicePromptsRow(it, writable = false) },
                         leAudio?.let(::LeAudioRow),
                         auracast?.let(::AuracastRow),
                         PowerOffRow,
@@ -484,7 +488,7 @@ class DeviceController(
                         timer?.let(::IdleTimerRow),
                         autoPlay?.let(::AutoPlayRow),
                         balance?.let(::BalanceRow),
-                        prompts?.let { VoicePromptsRow(it, Writability.NoWriter) },
+                        prompts?.let { VoicePromptsRow(it, writable = false) },
                         gestures?.let(::GesturesRow),
                         advancedAnc?.let(::AdvancedAncRow),
                         voiceAware?.let(::VoiceAwareRow),
@@ -541,7 +545,7 @@ class DeviceController(
         all.voicePrompts?.let {
             VoicePromptsRow(
                 it,
-                Writability.Writable,
+                writable = true,
                 all.promptLanguage,
                 all.supportedLanguages,
             )
@@ -576,83 +580,41 @@ class DeviceController(
     /**
      * [applied] for a write whose outcome is not a [Confirmation] (the JBL gesture
      * write, whose refusal can leave a state its answer does not name). Shares the
-     * mode kept across [DeviceState.Busy], the re-read, and the log line.
+     * re-read and the log line.
      */
     private fun <O : Any> driven(
         address: String,
         what: String,
-        note: (O) -> Note?,
+        note: (O) -> String?,
         body: (Session) -> O?,
-    ) = work.execute {
-        holding(address) {
-            val s = openIfNeeded(address) ?: return@holding
-            // Taken before Busy overwrites it, and kept: a settings write does not change the
-            // ANC mode, and re-reading it on the JBL could return empty (a keepalive arriving
-            // first) and blank the chip.
-            val mode = (card(address)?.state as? DeviceState.Ready)?.mode
-            update(address, DeviceState.Busy("$what…"))
-            val c = runCatching { body(s) }
-            c.onFailure {
-                if (it is IllegalArgumentException) {
-                    update(
-                        address,
-                        DeviceState.Ready(s.headphones.model, s.offered, mode, refused(it)),
-                    )
-                    return@holding
-                }
-                drop(address)
-                update(address, DeviceState.Unavailable("lost the connection: ${it.message}"))
-                return@holding
-            }
-            val outcome = c.getOrNull()
-            if (outcome == null) {
-                val absent =
-                    Note("this pair does not have that — nothing was sent", NoteKind.PROBLEM)
-                update(
-                    address,
-                    DeviceState.Ready(
-                        s.headphones.model,
-                        s.offered,
-                        mode,
-                        absent,
-                    ),
-                )
-                return@holding
-            }
-            // Re-read: only `Confirmed` means a read agreed, and the row must show the device's
-            // value.
-            val settings = runCatching { readSettings(s) }.getOrNull() ?: return@holding
-            // The write's outcome and the refresh's values side by side. `eq` is included
-            // because `Confirmed` alone does not say which value landed (a tiny drag rounds back
-            // and confirms the old value). The JLab's slots go beside its curve: `49` can report
-            // a preset index whose stored curve does not match the live bytes ([JLabEq]).
-            Log.i(
-                LIVE,
-                "$what: wrote=$outcome refresh: eq=${settings.get<PresetEqRow>()?.eq?.levels} " +
-                    "jlab=${settings.get<JLabEqRow>()} " +
-                    "dsee=${settings.get<DseeRow>()?.on} " +
-                    "pause=${settings.get<PauseOnRemovalRow>()?.on} " +
-                    "chat=${settings.get<SpeakToChatRow>()?.on} " +
-                    "voice=${settings.get<FocusOnVoiceRow>()?.on}",
-            )
-            update(
-                address,
-                DeviceState.Ready(
-                    s.headphones.model,
-                    s.offered,
-                    mode,
-                    note(outcome),
-                ),
-            )
-            emit(screen.withSettings(address, settings))
+    ) = ask(address) {
+        val s = open(address) ?: return@ask
+        busy(address, what.replaceFirstChar { it.uppercase() })
+        val outcome = body(s)
+        if (outcome == null) {
+            emit(screen.noting(address, "These headphones do not have that. Nothing was sent."))
+            return@ask
         }
+        // Re-read: only `Confirmed` means a read agreed, and the row must show the device's
+        // value.
+        val settings = readSettings(s)
+        // The write's outcome and the refresh's values side by side. `eq` is included
+        // because `Confirmed` alone does not say which value landed (a tiny drag rounds back
+        // and confirms the old value). The JLab's slots go beside its curve: `49` can report
+        // a preset index whose stored curve does not match the live bytes ([JLabEq]).
+        Log.i(
+            LIVE,
+            "$what: wrote=$outcome refresh: eq=${settings.get<PresetEqRow>()?.eq?.levels} " +
+                "jlab=${settings.get<JLabEqRow>()} " +
+                "dsee=${settings.get<DseeRow>()?.on} " +
+                "pause=${settings.get<PauseOnRemovalRow>()?.on} " +
+                "chat=${settings.get<SpeakToChatRow>()?.on} " +
+                "voice=${settings.get<FocusOnVoiceRow>()?.on}",
+        )
+        emit(screen.withSettings(address, settings).noting(address, note(outcome)))
     }
 
     private fun card(address: String) = screen.cards.firstOrNull { it.address == address }
-
-    /** A builder refused the value before any frame was sent, so the link is fine. */
-    private fun refused(e: IllegalArgumentException) =
-        Note("not sent: ${e.message}", NoteKind.PROBLEM)
 
     override fun setEqPreset(address: String, preset: Int) =
         applied<EqSetting>(address, "setting the equaliser", { "preset ${it.preset}" }) {
@@ -803,19 +765,15 @@ class DeviceController(
         driven<Forget>(address, "forgetting a device", { outcome ->
             when (outcome) {
                 is Forget.Connected -> {
-                    Note(
-                        "${outcome.name ?: "that device"} is connected — forgetting it " +
-                            "would disconnect it, and this app refuses that",
-                        NoteKind.PROBLEM,
-                    )
+                    "${outcome.name ?: "That device"} is connected, and forgetting it would disconnect it."
                 }
 
                 Forget.StillThere -> {
-                    Note("the headphones still list it", NoteKind.PROBLEM)
+                    "The headphones still list it."
                 }
 
                 Forget.Unverifiable -> {
-                    Note("the list did not come back; nothing confirmed", NoteKind.CAUTION)
+                    "The list did not come back, so nothing is confirmed."
                 }
 
                 Forget.Forgot -> {
@@ -939,23 +897,23 @@ class DeviceController(
 
     /** No read-back: the link drops as the device acts. The card follows the radio. */
     override fun powerOff(address: String) =
-        work.execute {
-            holding(address) {
-                val s = openIfNeeded(address) ?: return@holding
-                update(address, DeviceState.Busy("switching off…"))
-                // A `when`, not a cast, so a device without power-off cannot crash the worker.
-                val sent =
-                    runCatching {
-                        when (val d = s.headphones.driver) {
-                            is Drivers.SonyXm4 -> d.powerOff(s.transport)
-                            Drivers.JblBes -> Drivers.JblBes.powerOff(s.transport)
-                            else -> Log.i(LIVE, "$address cannot be switched off from here")
-                        }
+        ask(address) {
+            val s = open(address) ?: return@ask
+            busy(address, "Switching off")
+            // A `when`, not a cast, so a device without power-off cannot crash the worker.
+            val sent =
+                runCatching {
+                    when (val d = s.headphones.driver) {
+                        is Drivers.SonyXm4 -> d.powerOff(s.transport)
+                        Drivers.JblBes -> Drivers.JblBes.powerOff(s.transport)
+                        else -> Log.i(LIVE, "$address cannot be switched off from here")
                     }
-                // The link may drop before the send returns, so a throw is not a refusal.
-                Log.i(LIVE, "power off to $address: ${sent.fold({ "sent" }, { "$it" })}")
-                drop(address)
-            }
+                }
+            // The link may drop before the send returns, so a throw is not a refusal.
+            Log.i(LIVE, "power off to $address: ${sent.fold({ "sent" }, { "$it" })}")
+            drop(address)
+            // Until the radio notices, which takes a moment.
+            update(address, DeviceState.Unavailable("Switched off"))
         }
 
     override fun setVoiceGuidance(address: String, on: Boolean) =
@@ -973,26 +931,24 @@ class DeviceController(
      * [answerButton] continues.
      */
     override fun setSonyButton(address: String, action: SonyButton.Action) =
-        work.execute {
-            holding(address) {
-                val s = openIfNeeded(address) ?: return@holding
-                val d = s.headphones.driver as? Drivers.SonyXm4 ?: return@holding
-                when (d.beginButtonWrite(s.transport, action)) {
-                    ButtonWrite.Asks -> {
-                        emit(
-                            screen.asking(
-                                address,
-                                "Changing the button disconnects and reconnects the " +
-                                    "headphones. Change it to ${pretty(action.name)}?",
-                            ),
-                        )
-                    }
+        ask(address) {
+            val s = open(address) ?: return@ask
+            val d = s.sony ?: return@ask
+            when (d.beginButtonWrite(s.transport, action)) {
+                ButtonWrite.Asks -> {
+                    emit(
+                        screen.asking(
+                            address,
+                            "Changing the button reconnects the headphones. " +
+                                "Change it to ${words(action.name)}?",
+                        ),
+                    )
+                }
 
-                    ButtonWrite.Unchanged -> {
-                        // No alert means nothing changed (including choosing the current value).
-                        // Re-read.
-                        refresh(address, s)
-                    }
+                ButtonWrite.Unchanged -> {
+                    // No alert means nothing changed (including choosing the current value).
+                    // Re-read.
+                    refresh(address, s)
                 }
             }
         }
@@ -1003,55 +959,57 @@ class DeviceController(
      * ([Drivers.SonyXm4.answerButtonAlert]).
      */
     override fun answerButton(address: String, yes: Boolean) =
-        work.execute {
+        ask(address) {
             emit(screen.asking(address, null))
-            holding(address) {
-                val s = openIfNeeded(address) ?: return@holding
-                val d = s.headphones.driver as? Drivers.SonyXm4 ?: return@holding
-                d.answerButtonAlert(s.transport, yes)
-                if (!yes) {
-                    refresh(address, s)
-                    return@holding
-                }
-                // The link is already down after a yes. Reopening races the device's own
-                // reconnect, so this retries; a single attempt after 6 s sometimes lost and left
-                // the pre-change value on the card.
-                update(address, DeviceState.Busy("reconnecting…"))
-                drop(address)
-                // Loop on the read, not the socket: the XM4's link is back within a second, but
-                // its control channel answers nothing for a while longer.
-                repeat(RECONNECT_TRIES) {
-                    Thread.sleep(RECONNECT_STEP_MS)
-                    val again = openIfNeeded(address)
-                    if (again != null && refresh(address, again)) return@holding
-                    // That session answers nothing; discard it.
-                    drop(address)
-                }
-                // Say so rather than show the old value: the write almost certainly landed (it is
-                // what dropped the link), but cannot be checked until the pair is back.
-                update(
-                    address,
-                    DeviceState.Unavailable(
-                        "changed it, but the headphones have not come back yet",
-                    ),
-                )
+            val s = open(address) ?: return@ask
+            val d = s.sony ?: return@ask
+            d.answerButtonAlert(s.transport, yes)
+            if (!yes) {
+                refresh(address, s)
+                return@ask
             }
+            // The link is already down after a yes. Reopening races the device's own
+            // reconnect, so this retries; a single attempt after 6 s sometimes lost and left
+            // the pre-change value on the card.
+            busy(address, "Reconnecting")
+            drop(address)
+            // Loop on the read, not the socket: the XM4's link is back within a second, but
+            // its control channel answers nothing for a while longer.
+            repeat(RECONNECT_TRIES) {
+                Thread.sleep(RECONNECT_STEP_MS)
+                val back = runCatching { open(address)?.let { refresh(address, it) } }
+                if (back.getOrNull() == true) return@ask
+                // That session answers nothing; discard it.
+                drop(address)
+            }
+            // Say so rather than show the old value: the write almost certainly landed (it is
+            // what dropped the link), but cannot be checked until the pair is back.
+            update(
+                address,
+                DeviceState.Unavailable("Changed it, but the headphones are not back yet"),
+            )
         }
 
-    /** Re-reads everything onto the card; false if the device answered nothing. */
+    /**
+     * Re-reads everything onto the card; false if the device answered nothing, which a link
+     * that has just come back does for a while.
+     */
     private fun refresh(address: String, s: Session): Boolean {
         describe(address, s)
         val read = runCatching { readSettings(s) }.getOrNull()
         // Logs the state before and after the read: a reconnected link can open and still
         // return nothing.
         val before = card(address)?.state
-        read?.let { emit(screen.withSettings(address, it)) }
+        read?.let {
+            readIn[address] = s
+            emit(screen.withSettings(address, it))
+        }
         Log.i(
             LIVE,
             "refresh $address: read button=${read?.get<SonyButtonRow>()?.action} " +
                 "state=$before → card now ${card(address)?.settings?.get<SonyButtonRow>()?.action}",
         )
-        return read != null
+        return read?.any == true
     }
 
     /** Takes the whole [ChatDetail]: the frame carries all three fields. */
@@ -1125,8 +1083,16 @@ class DeviceController(
             d.setButton(it.transport, action)
         }
 
-    private fun openIfNeeded(address: String): Session? {
-        Sessions.existing(address)?.let { return describe(address, it) }
+    /**
+     * This device's session, opened if there is none. A card that is not filled in yet is
+     * ([describe]): the tile may have opened the session before the screen asked. [reread]
+     * does it for a filled one too; the headphones' own buttons change the mode.
+     */
+    private fun open(address: String, reread: Boolean = false): Session? {
+        Sessions.existing(address)?.let {
+            val known = card(address)?.state is DeviceState.Ready
+            return if (known && !reread) it else describe(address, it)
+        }
         val device =
             try {
                 adapter?.bondedDevices?.firstOrNull { it.address == address }
@@ -1134,7 +1100,7 @@ class DeviceController(
                 null
             }
         if (adapter == null || device == null) {
-            update(address, DeviceState.Unavailable("no longer bonded"))
+            update(address, DeviceState.Unavailable("No longer paired with this phone"))
             return null
         }
         val uuids =
@@ -1146,9 +1112,8 @@ class DeviceController(
         // two Bose frames, and this runs on every connect broadcast.
         (screen.cards.firstOrNull { it.address == address }?.state as? DeviceState.NoControl)
             ?.let { return null }
-        update(address, DeviceState.Busy("connecting…"))
-        var why = "would not connect"
-        var durable = false
+        busy(address, "Connecting")
+        var why = NoLink.REFUSED
         val session =
             Control.connect(
                 context,
@@ -1157,16 +1122,20 @@ class DeviceController(
                 device.name.orEmpty(),
                 uuids,
                 resolveLe = { model, advertises ->
-                    update(address, DeviceState.Busy("looking for $model over LE…"))
+                    busy(address, "Looking for the $model nearby")
                     Scan.find(adapter, advertises, 25_000)?.device
                 },
-                onNote = { why = it },
-                onNoControl = { durable = true },
+                onNote = { Log.i(LIVE, "$address: $it") },
+                onFail = { why = it },
             )
         if (session == null) {
             update(
                 address,
-                if (durable) DeviceState.NoControl(why) else DeviceState.Unavailable(why),
+                if (why == NoLink.SILENT) {
+                    DeviceState.NoControl(why.say)
+                } else {
+                    DeviceState.Unavailable(why.say)
+                },
             )
             return null
         }
@@ -1175,51 +1144,17 @@ class DeviceController(
     }
 
     /**
-     * Fills in a card from an open session: model, modes and current mode. Also called
-     * when the session already exists: the tile may have opened it before the screen
-     * asked, and skipping this left the card on [DeviceState.Idle].
+     * Fills in a card from an open session: model, modes, current mode and name.
      */
     private fun describe(address: String, session: Session): Session {
-        update(address, DeviceState.Busy("reading…"))
-        val mode =
-            session.can<AncDriver>()?.let { d ->
-                runCatching { d.read(session.transport) }.getOrNull()
-            }
+        busy(address, "Reading")
+        val mode = session.can<AncDriver>()?.read(session.transport)
         // The device's name over the bonded record, which may be a truncated LE
         // advertisement name.
-        runCatching { session.headphones.driver.name(session.transport) }
-            .getOrNull()
+        session.headphones.driver
+            .name(session.transport)
             ?.let { rename(address, it) }
-        // A read that did not answer is PROBLEM, not CAUTION: retrying can fix it.
-        val note =
-            when (
-                noMode(session.headphones.driver, mode)
-            ) {
-                null -> {
-                    null
-                }
-
-                // No note: a speaker has no ANC, so there is nothing to explain.
-                NoMode.NO_MODES -> {
-                    null
-                }
-
-                NoMode.UNANSWERED -> {
-                    Note(
-                        "could not read it — the link may have gone; reconnect to retry",
-                        NoteKind.PROBLEM,
-                    )
-                }
-            }
-        update(
-            address,
-            DeviceState.Ready(
-                session.headphones.model,
-                session.offered,
-                mode,
-                note,
-            ),
-        )
+        update(address, DeviceState.Ready(session.headphones.model, session.offered, mode))
         return session
     }
 
@@ -1254,16 +1189,18 @@ class DeviceController(
 
     private fun update(address: String, state: DeviceState) = emit(screen.with(address, state))
 
+    /** Logged, as is the end of it: the log's own clock then says how long each step takes. */
+    private fun busy(address: String, what: String) {
+        Log.i(LIVE, "$address: $what")
+        emit(screen.busy(address, what))
+    }
+
     private fun rename(address: String, name: String) = emit(screen.renamed(address, name))
 
     private fun emit(next: Screen) {
         screen = next
         onScreen(next)
     }
-
-    /** Same formatting as the card's chips, so the question names what was tapped. */
-    private fun pretty(name: String) =
-        name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
 
     private companion object {
         /**
@@ -1274,14 +1211,5 @@ class DeviceController(
 
         /** `3 s x 8` = 24 s, after which the card says it could not check. */
         const val RECONNECT_TRIES = 8
-
-        /**
-         * How long a control channel stays open after its last use. A backstop for a screen
-         * left open; [release] on background is the main mechanism.
-         *
-         * Long because reopening costs a second on RFCOMM and up to 25 on the JBL, and
-         * nothing else needs the channel once the vendor apps are gone.
-         */
-        const val IDLE_MS = 120_000L
     }
 }

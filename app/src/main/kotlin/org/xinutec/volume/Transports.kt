@@ -70,20 +70,18 @@ class RfcommTransport private constructor(
         }
     }
 
-    override fun exchange(packet: OutFrame): ByteArray {
+    override fun exchange(
+        packet: OutFrame,
+        acksFor: (ByteArray) -> List<OutFrame>,
+        done: (ByteArray) -> Boolean,
+    ): ByteArray {
         send(packet)
-        val done = finished
-        // Checked after every chunk: the terminator can arrive with the frames before it.
-        return window(perMs, quietMs, ::chunk) { got -> done != null && done(packet.bytes, got) }
-    }
-
-    /**
-     * Sending an ack restarts the quiet timer: a stop-and-wait device sends its next frame
-     * right after.
-     */
-    override fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray {
-        send(packet)
-        return window(perMs, quietMs, ::chunk, acking(acksFor, ::send))
+        val ack = acking(acksFor, ::send)
+        // Checked after every chunk: the end can arrive with the frames before it.
+        return window(perMs, quietMs, ::chunk) { got ->
+            ack(got)
+            done(got) || finished?.invoke(packet.bytes, got) == true
+        }
     }
 
     /**
@@ -346,23 +344,21 @@ class GattTransport private constructor(
     /** Whether the link has gone, so a caller can stop. */
     val down: Boolean get() = writes.dropped
 
-    override fun exchange(packet: OutFrame): ByteArray {
+    override fun exchange(
+        packet: OutFrame,
+        acksFor: (ByteArray) -> List<OutFrame>,
+        done: (ByteArray) -> Boolean,
+    ): ByteArray {
         // Drop anything already queued: it arrived before this request, so it is an
         // unsolicited status frame, not the reply. Otherwise the reply is one frame behind
         // (a read after an ANC write reported the previous state).
         notifications.clear()
         send(packet)
-        return collect(perMs, quietMs)
-    }
-
-    /**
-     * No GATT device here uses acks, so [acksFor] always returns empty; implemented for
-     * the interface.
-     */
-    override fun exchange(packet: OutFrame, acksFor: (ByteArray) -> List<OutFrame>): ByteArray {
-        notifications.clear()
-        send(packet)
-        return window(perMs, quietMs, ::chunk, acking(acksFor, ::send))
+        val ack = acking(acksFor, ::send)
+        return window(perMs, quietMs, ::chunk) { got ->
+            ack(got)
+            done(got)
+        }
     }
 
     /**
@@ -445,18 +441,17 @@ internal fun window(
 }
 
 /**
- * An `onData` for [window] that sends each ack [acksFor] finds, once. Sending one
- * restarts the quiet timer, since the device's next frame follows.
+ * Sends each ack [acksFor] finds, once, as the data comes in. Sending one restarts the
+ * quiet timer: a stop-and-wait device's next frame follows.
  */
 internal fun acking(
     acksFor: (ByteArray) -> List<OutFrame>,
     send: (OutFrame) -> Unit,
-): (ByteArray) -> Boolean {
+): (ByteArray) -> Unit {
     var acked = 0
     return { got ->
         val acks = acksFor(got)
         acks.drop(acked).forEach(send)
         acked = acks.size
-        false
     }
 }

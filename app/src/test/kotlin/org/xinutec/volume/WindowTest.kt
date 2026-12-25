@@ -52,9 +52,12 @@ class WindowTest {
     fun `each ack is sent once, as it is found`() {
         val sent = mutableListOf<OutFrame>()
         val ack = Bes.encode(0x01)
-        val onData = acking({ got -> List(got.size / 2) { ack } }, sent::add)
+        val onAcks = acking({ got -> List(got.size / 2) { ack } }, sent::add)
         val s = Source("ab", "cd")
-        window(1_000, 50, s::next, onData)
+        window(1_000, 50, s::next) {
+            onAcks(it)
+            false
+        }
         assertEquals(2, sent.size)
     }
 }

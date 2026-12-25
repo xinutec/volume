@@ -26,6 +26,18 @@ class Session(
     val transport: Link,
 ) : Closeable by transport
 
+/** Why there is no session, as the owner should read it. The technical reason goes to the log. */
+enum class NoLink(
+    val say: String,
+) {
+    REFUSED("Could not connect. Is another app using them?"),
+    NOT_NEARBY("Not found. Are they on, and out of their case?"),
+    UNKNOWN("Not a model this app knows"),
+
+    /** A property of the device, not of this attempt: nothing answers, and asking again will not help. */
+    SILENT("Plays sound, but has no settings to reach"),
+}
+
 /**
  * From a bonded device to a driver on an open channel. All I/O; the decisions (which
  * driver, which route) are in `:protocol` and tested there.
@@ -54,18 +66,15 @@ object Control {
         uuids: Set<String>,
         resolveLe: (model: String, advertises: String) -> BluetoothDevice?,
         onNote: (String) -> Unit = {},
-        /**
-         * Called when the failure is a property of the device, not this attempt
-         * (`DeviceState.NoControl`); separate from [onNote], which also carries progress.
-         */
-        onNoControl: () -> Unit = {},
+        onFail: (NoLink) -> Unit = {},
     ): Session? {
         val known = Registry.fromAdvertisement(name, uuids)
-        if (known != null) return open(context, adapter, bonded, known, resolveLe, onNote)
+        if (known != null) return open(context, adapter, bonded, known, resolveLe, onNote, onFail)
 
         // Nothing in the record settles it. With SPP it may be a renamed Bose: ask with a read.
         if (Channels.SPP !in uuids.map { it.lowercase() }) {
             onNote("no known control channel on '$name'")
+            onFail(NoLink.UNKNOWN)
             return null
         }
         onNote("'$name' is unidentified from its record — asking it")
@@ -73,13 +82,14 @@ object Control {
             RfcommTransport.open(adapter, bonded, UUID.fromString(Channels.SPP))
                 ?: run {
                     onNote("SPP would not open")
+                    onFail(NoLink.REFUSED)
                     return null
                 }
         val identity = Registry.identifyBose(t)
         if (identity !is BoseIdentity.Known) {
             // Silence and an unexpected answer are different ([BoseIdentity]); only silence
             // means no control channel.
-            if (identity is BoseIdentity.Silent) onNoControl()
+            onFail(if (identity is BoseIdentity.Silent) NoLink.SILENT else NoLink.UNKNOWN)
             onNote(
                 when (identity) {
                     is BoseIdentity.Silent -> {
@@ -108,7 +118,7 @@ object Control {
         return Session(
             Headphones(
                 Channels.Vendor.BOSE,
-                "Bose $model (renamed)",
+                "Bose $model",
                 Route.Rfcomm(Channels.SPP),
                 driver,
             ),
@@ -123,6 +133,7 @@ object Control {
         h: Headphones,
         resolveLe: (model: String, advertises: String) -> BluetoothDevice?,
         onNote: (String) -> Unit,
+        onFail: (NoLink) -> Unit,
     ): Session? =
         when (val r = h.route) {
             is Route.Rfcomm -> {
@@ -147,6 +158,7 @@ object Control {
                     )
                 if (t == null) {
                     onNote("${h.model}: ${r.uuid} would not open — is a vendor app holding it?")
+                    onFail(NoLink.REFUSED)
                     null
                 } else {
                     prepare(h.driver, t, onNote)
@@ -161,6 +173,7 @@ object Control {
                 val le = resolveLe(h.model, r.advertises)
                 if (le == null) {
                     onNote("${h.model}: not advertising right now")
+                    onFail(NoLink.NOT_NEARBY)
                     null
                 } else {
                     val opened =
@@ -176,6 +189,7 @@ object Control {
                             onNote(
                                 "${h.model}: GATT would not open at ${le.address} — ${opened.why}",
                             )
+                            onFail(NoLink.REFUSED)
                             null
                         }
 

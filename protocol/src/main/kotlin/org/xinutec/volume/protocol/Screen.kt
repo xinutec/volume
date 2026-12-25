@@ -11,10 +11,13 @@ data class DeviceCard(
     val address: String,
     val state: DeviceState,
     /**
-     * What the device reported when asked for its settings, or null if never asked. On
-     * the card, not on [DeviceState.Ready], so it survives the Ready -> Busy -> Ready of
-     * every write.
+     * What is being done with it right now, or null. Beside [state], not one of its cases,
+     * so the card keeps showing everything it knows while a change is under way.
      */
+    val busy: String? = null,
+    /** What came of the last change, when that needs saying. The next one clears it. */
+    val note: String? = null,
+    /** What the device reported when asked for its settings, or null if never asked. */
     val settings: Settings? = null,
     /**
      * A question the device is asking its owner. The XM4 will not commit a key-assign
@@ -26,12 +29,6 @@ data class DeviceCard(
     val offer: List<AncMode>
         get() = (state as? DeviceState.Ready)?.modes.orEmpty()
 }
-
-/** Focus on Voice, and whether the device is in the mode that allows changing it. */
-data class Focus(
-    val on: Boolean?,
-    val settable: Boolean,
-)
 
 /**
  * The QC45's ANC as the device models it: named slots on an eleven-point scale, two
@@ -59,20 +56,8 @@ data class CncModes(
 }
 
 sealed interface DeviceState {
-    /**
-     * Whether a link is open: [Ready], or [Busy] using it. Defined once here because
-     * [Busy] is easy to forget: gating the settings section on `is Ready` alone made it
-     * vanish mid-write, shrinking the card and resetting the scroll.
-     */
-    val linkOpen: Boolean
-        get() = this is Ready || this is Busy
-
     /** Bonded and drivable; nothing opened yet. */
     data object Idle : DeviceState
-
-    data class Busy(
-        val what: String,
-    ) : DeviceState
 
     /**
      * Connected and driving.
@@ -84,7 +69,6 @@ sealed interface DeviceState {
         val model: String,
         val modes: List<AncMode>,
         val mode: AncMode?,
-        val note: Note? = null,
     ) : DeviceState
 
     /** Not drivable, with the reason. */
@@ -157,47 +141,43 @@ data class Screen(
     }
 
     /**
-     * Whether the phone's media volume is this card's volume, so a slider on it is
-     * real. A question for the screen: it needs the card's state and the global routing.
-     *
-     * Only for [DeviceState.NoControl] cards that are the active output. A merely
-     * [DeviceState.Unavailable] device may have its own volume commands; a driven device
-     * uses its own; a device that is not the output would have its slider move someone
-     * else's level.
-     *
-     * Checked on a NewPie 32: absolute volume (`mAvrcpAbsVolSupported: true`), and its
-     * buttons move the phone's AVRCP volume `2 -> 25` and back.
+     * Whether the phone's media volume is this card's volume: it is, for whichever device
+     * the audio goes to. Any other card's slider would move someone else's level.
      */
-    fun ownsMediaVolume(card: DeviceCard): Boolean =
-        card.address == activeAddress && card.state is DeviceState.NoControl
+    fun ownsMediaVolume(card: DeviceCard): Boolean = card.address == activeAddress
 
-    /** Replaces one card by address, keeping the rest and the order. */
+    /** Replaces one card's state. */
     fun with(address: String, state: DeviceState): Screen =
-        copy(cards = cards.map { if (it.address == address) it.copy(state = state) else it })
+        change(address) { it.copy(state = state) }
+
+    /** Says what is being done with one card, until [idle]. */
+    fun busy(address: String, what: String): Screen =
+        change(address) { it.copy(busy = what, note = null) }
+
+    /** Nothing asked of this card is left to do. */
+    fun idle(address: String): Screen = change(address) { it.copy(busy = null) }
+
+    /** Says what came of a change; null when nothing needs saying. */
+    fun noting(address: String, note: String?): Screen = change(address) { it.copy(note = note) }
 
     /** Puts the device's question on its card, or clears it with null. */
     fun asking(address: String, question: String?): Screen =
-        copy(cards = cards.map { if (it.address == address) it.copy(asking = question) else it })
+        change(address) { it.copy(asking = question) }
 
     /**
      * Attaches a device's settings, only to a [DeviceState.Ready] card: the read takes
-     * seconds, and the device may have gone meanwhile.
+     * a moment, and the device may have gone meanwhile.
      */
     fun withSettings(address: String, settings: Settings): Screen =
-        copy(
-            cards =
-                cards.map {
-                    if (it.address == address && it.state is DeviceState.Ready) {
-                        it.copy(settings = settings)
-                    } else {
-                        it
-                    }
-                },
-        )
+        change(address) {
+            if (it.state is DeviceState.Ready) it.copy(settings = settings) else it
+        }
 
     /** Takes the name the device reports. Separate from [with]: it comes from a different read. */
-    fun renamed(address: String, name: String): Screen =
-        copy(cards = cards.map { if (it.address == address) it.copy(name = name) else it })
+    fun renamed(address: String, name: String): Screen = change(address) { it.copy(name = name) }
+
+    private fun change(address: String, how: (DeviceCard) -> DeviceCard): Screen =
+        copy(cards = cards.map { if (it.address == address) how(it) else it })
 
     /**
      * Brings the list in line with [present], keeping what is known: existing addresses
@@ -223,40 +203,6 @@ data class Screen(
     }
 }
 
-/** How loudly a note should read. */
-enum class NoteKind {
-    /** True but unwelcome: the write went out and cannot be checked. */
-    CAUTION,
-
-    /** It did not work. */
-    PROBLEM,
-}
-
-data class Note(
-    val text: String,
-    val kind: NoteKind,
-)
-
-/**
- * Why a card has no mode to show: a read that did not answer (retry) or a device
- * without noise cancelling (accept).
- */
-enum class NoMode {
-    /** A read exists and did not answer. Transient; retry. */
-    UNANSWERED,
-
-    /** The device has no noise cancelling. */
-    NO_MODES,
-}
-
-/** Which [NoMode] applies, or null when there is a mode. */
-fun noMode(driver: Driver, mode: AncMode?): NoMode? =
-    when {
-        mode != null -> null
-        driver !is AncDriver -> NoMode.NO_MODES
-        else -> NoMode.UNANSWERED
-    }
-
 /**
  * What to say after a write, or null when nothing needs saying. A confirmed write
  * needs no note (the selected chip shows it). `Unverifiable` never reads as success:
@@ -264,18 +210,18 @@ fun noMode(driver: Driver, mode: AncMode?): NoMode? =
  *
  * [label] supplies the vendors' words, which stay in the UI.
  */
-fun Confirmation<AncMode>.note(requested: AncMode, label: (AncMode) -> String): Note? =
+fun Confirmation<AncMode>.note(requested: AncMode, label: (AncMode) -> String): String? =
     when (this) {
         is Confirmation.Confirmed -> {
             null
         }
 
         is Confirmation.Contradicted -> {
-            Note("asked for ${label(requested)}, it reports ${label(actual)}", NoteKind.PROBLEM)
+            "Asked for ${label(requested)}, but it reports ${label(actual)}"
         }
 
         is Confirmation.Unverifiable -> {
-            Note("${label(requested)} sent — this one cannot confirm it", NoteKind.CAUTION)
+            "${label(requested)} sent. These headphones cannot confirm it."
         }
     }
 
@@ -287,53 +233,44 @@ fun Confirmation<AncMode>.resulting(requested: AncMode): AncMode? =
         is Confirmation.Unverifiable -> null
     }
 
-/**
- * What to say about a gesture write. A refusal that was restored is a CAUTION, not a
- * PROBLEM: the button still does what it did. [describe] renders an action.
- */
-fun GestureWrite.note(describe: (GestureAction) -> String): Note? =
+/** What to say about a gesture write. [describe] renders an action. */
+fun GestureWrite.note(describe: (GestureAction) -> String): String? =
     when (this) {
         is GestureWrite.Took -> {
             null
         }
 
         is GestureWrite.RefusedAndRestored -> {
-            Note(
-                "this pair will not put ${describe(wanted)} there; " +
-                    "it is back to ${describe(restored)}",
-                NoteKind.CAUTION,
-            )
+            "These headphones will not put ${describe(wanted)} there. " +
+                "It is back to ${describe(restored)}."
         }
 
         is GestureWrite.RefusedAndLost -> {
-            Note(
-                "refused ${describe(wanted)} AND would not take ${describe(was)} back — " +
-                    "that control is now unassigned",
-                NoteKind.PROBLEM,
-            )
+            "Refused ${describe(wanted)}, and would not take ${describe(was)} back. " +
+                "That control now does nothing."
         }
 
         GestureWrite.Unanswered -> {
-            Note("no answer, so it is not known whether that control changed", NoteKind.PROBLEM)
+            "No answer, so it may or may not have changed."
         }
     }
 
 /**
  * [note] for a setting that is not a mode. Separate because the wording differs: a
- * contradicted settings write means the device refused ([Writability.Refused]).
+ * contradicted settings write means the device refused.
  * [describe] renders the value.
  */
-fun <T> Confirmation<T>.settingNote(describe: (T) -> String): Note? =
+fun <T> Confirmation<T>.settingNote(describe: (T) -> String): String? =
     when (this) {
         is Confirmation.Confirmed -> {
             null
         }
 
         is Confirmation.Contradicted -> {
-            Note("this pair refused that; it still reports ${describe(actual)}", NoteKind.PROBLEM)
+            "Refused. It still reports ${describe(actual)}."
         }
 
         is Confirmation.Unverifiable -> {
-            Note("sent — this one cannot confirm it", NoteKind.CAUTION)
+            "Sent. These headphones cannot confirm it."
         }
     }

@@ -768,8 +768,9 @@ object Bes {
      * unsolicited frame ([frame]). [decode] is tried on the whole buffer first.
      */
     fun <T> ask(t: Transport, request: OutFrame, decode: (ByteArray) -> T?): T? {
-        val buffer = t.exchange(request)
-        return decode(buffer) ?: frame(buffer) { decode(it) != null }?.let(decode)
+        fun answer(buffer: ByteArray) =
+            decode(buffer) ?: frame(buffer) { decode(it) != null }?.let(decode)
+        return answer(t.exchange(request) { answer(it) != null })
     }
 
     /**

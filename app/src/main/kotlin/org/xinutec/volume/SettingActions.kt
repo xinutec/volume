@@ -1,7 +1,6 @@
 package org.xinutec.volume
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import org.xinutec.volume.protocol.AncMode
 import org.xinutec.volume.protocol.AutoOff
 import org.xinutec.volume.protocol.Balance
 import org.xinutec.volume.protocol.BoseAddress
@@ -25,12 +24,15 @@ import org.xinutec.volume.protocol.Spatial
 import org.xinutec.volume.protocol.TimedOff
 import org.xinutec.volume.protocol.VoiceAware
 
-/**
- * What the settings section can ask for. [DeviceController] implements it; a
- * preview can pass an empty one.
- */
+/** What the screen can ask for. [DeviceController] implements it; a preview passes an empty one. */
 interface SettingActions {
-    fun loadSettings(address: String)
+    /** Re-reads the list and every device on it. */
+    fun refresh()
+
+    /** Tries one device again. */
+    fun connect(address: String)
+
+    fun setMode(address: String, mode: AncMode)
 
     fun setEqPreset(address: String, preset: Int)
 

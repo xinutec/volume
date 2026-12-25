@@ -2,43 +2,32 @@ package org.xinutec.volume
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.xinutec.volume.protocol.AdvancedAncRow
+import org.xinutec.volume.protocol.AncMode
 import org.xinutec.volume.protocol.AuracastRow
 import org.xinutec.volume.protocol.AutoOff
 import org.xinutec.volume.protocol.AutoOffRow
 import org.xinutec.volume.protocol.AutoPlayRow
 import org.xinutec.volume.protocol.BalanceRow
 import org.xinutec.volume.protocol.BatteryRow
+import org.xinutec.volume.protocol.BoseBands
 import org.xinutec.volume.protocol.BoseButton
 import org.xinutec.volume.protocol.BoseButtonRow
 import org.xinutec.volume.protocol.BoseCncModes
 import org.xinutec.volume.protocol.BosePromptName
 import org.xinutec.volume.protocol.BoseStandbyTimer
+import org.xinutec.volume.protocol.BoseVoicePromptLanguage
 import org.xinutec.volume.protocol.Bud
 import org.xinutec.volume.protocol.BudBatteryRow
 import org.xinutec.volume.protocol.ChatDetailRow
@@ -48,10 +37,11 @@ import org.xinutec.volume.protocol.CncRow
 import org.xinutec.volume.protocol.CodecRow
 import org.xinutec.volume.protocol.ConnectionsRow
 import org.xinutec.volume.protocol.CurveEqRow
+import org.xinutec.volume.protocol.DeviceCard
+import org.xinutec.volume.protocol.DeviceState
 import org.xinutec.volume.protocol.DseeRow
 import org.xinutec.volume.protocol.FindBudsRow
 import org.xinutec.volume.protocol.FocusOnVoiceRow
-import org.xinutec.volume.protocol.Gesture
 import org.xinutec.volume.protocol.GestureAction
 import org.xinutec.volume.protocol.GesturesRow
 import org.xinutec.volume.protocol.IdleTimerRow
@@ -76,942 +66,530 @@ import org.xinutec.volume.protocol.PsapRow
 import org.xinutec.volume.protocol.SafeHearingRow
 import org.xinutec.volume.protocol.SelfVoiceRow
 import org.xinutec.volume.protocol.Setting
-import org.xinutec.volume.protocol.Settings
+import org.xinutec.volume.protocol.SettingGroup
 import org.xinutec.volume.protocol.SidetoneLevel
 import org.xinutec.volume.protocol.SmartAvRow
+import org.xinutec.volume.protocol.SmartTalk
 import org.xinutec.volume.protocol.SmartTalkRow
+import org.xinutec.volume.protocol.SonyButton
 import org.xinutec.volume.protocol.SonyButtonRow
 import org.xinutec.volume.protocol.SoundQuality
 import org.xinutec.volume.protocol.SoundQualityRow
+import org.xinutec.volume.protocol.Spatial
 import org.xinutec.volume.protocol.SpatialRow
 import org.xinutec.volume.protocol.SpeakToChatRow
 import org.xinutec.volume.protocol.StandbyRow
 import org.xinutec.volume.protocol.TalkTimeout
+import org.xinutec.volume.protocol.TimedOff
 import org.xinutec.volume.protocol.ToneRow
 import org.xinutec.volume.protocol.TouchPanelRow
+import org.xinutec.volume.protocol.VoiceAware
 import org.xinutec.volume.protocol.VoiceAwareRow
 import org.xinutec.volume.protocol.VoiceGuidanceRow
 import org.xinutec.volume.protocol.VoiceLevel
 import org.xinutec.volume.protocol.VoicePromptsRow
 import org.xinutec.volume.protocol.VolumeLimitRow
-import org.xinutec.volume.protocol.Writability
 
-/**
- * The level Bose Music starts a new mode at (its slider's midpoint; also what it
- * writes into a slot it blanks).
- */
+/** Bose Music's buttons, with the values it sends. */
+private val BOSE_TONE =
+    listOf(
+        "Flat" to BoseBands(0, 0, 0),
+        "Bass boost" to BoseBands(bass = 8, mid = 0, treble = 0),
+        "Treble boost" to BoseBands(bass = 0, mid = 0, treble = 6),
+    )
+
+/** Where Bose Music starts a new mode: the middle of the scale. */
 private const val NEW_MODE_LEVEL = 5
 
+internal fun title(g: SettingGroup) =
+    when (g) {
+        SettingGroup.NOISE -> "Noise control"
+        SettingGroup.SOUND -> "Sound"
+        SettingGroup.VOICE -> "When you talk"
+        SettingGroup.CONTROLS -> "Controls"
+        SettingGroup.POWER -> "Power"
+        SettingGroup.CONNECTION -> "Connection"
+        SettingGroup.DEVICE -> "Device"
+    }
+
+private fun onOff(on: Boolean) = if (on) "On" else "Off"
+
+private fun minutes(m: Int) = if (m >= 60 && m % 60 == 0) "${m / 60} hr" else "$m min"
+
+/** `UK_ENGLISH` is "UK English". */
+private fun language(l: BoseVoicePromptLanguage) =
+    l.name.split('_').joinToString(" ") { if (it.length == 2) it else words(it) }
+
+private fun safeHearing(l: JLabSafeHearing.Level) =
+    when (l) {
+        JLabSafeHearing.Level.DB_85 -> "85 dB"
+        JLabSafeHearing.Level.DB_95 -> "95 dB"
+        JLabSafeHearing.Level.DEFAULT -> "No limit"
+    }
+
 /**
- * Everything a device has beyond ANC, one [Setting] at a time. A setting that will
- * not move is drawn as a value, not a control ([Writability]).
+ * One setting of [card], drawn as what it is: a switch, a choice, a curve, a value. A
+ * setting the device will not let anyone change is a value.
  */
 @Composable
-internal fun SettingsSection(
-    address: String,
-    /** The name as the card has it; the rename dialog starts from it. */
-    name: String,
-    settings: Settings?,
-    actions: SettingActions,
-    onPowerOff: () -> Unit,
-) {
-    if (settings == null) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            CircularProgressIndicator(Modifier.padding(2.dp))
-            Text("reading…", style = MaterialTheme.typography.bodySmall)
-        }
-        return
-    }
-    if (!settings.any) {
-        // Two sentences: `attempted` separates "nobody asked" from "nothing answered".
-        if (settings.attempted) {
-            Text(
-                "Could not read this pair's settings — the link may have gone. " +
-                    "Reconnect to try again.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        } else {
-            Text(
-                "Nothing beyond noise cancelling is decoded for this pair yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        return
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        for (row in settings.rows) {
-            // Keyed, so a row appearing or going does not pass its state to a neighbour.
-            key(row.kind) { SettingRowFor(row, name, address, actions, onPowerOff) }
-        }
-    }
-}
-
-/** One row of a device's settings card. */
-@Composable
-private fun SettingRowFor(
-    row: Setting,
-    name: String,
-    address: String,
-    actions: SettingActions,
-    onPowerOff: () -> Unit,
-) {
+internal fun SettingRow(row: Setting, card: DeviceCard, actions: SettingActions) {
+    val address = card.address
     when (row) {
+        is CncRow -> {
+            CncModeRows(row, address, actions)
+        }
+
+        is FocusOnVoiceRow -> {
+            // Asked of the mode, not of the row: the mode can change after the settings were read.
+            val ambient = (card.state as? DeviceState.Ready)?.mode == AncMode.AMBIENT
+            Toggle("Focus on voice", row.on, if (ambient) null else "In Ambient only", ambient) {
+                actions.setFocusOnVoice(address, it)
+            }
+        }
+
+        is AdvancedAncRow -> {
+            Line("ANC tuning", row.value.tuning?.let { words(it.name) } ?: "Unknown")
+        }
+
+        is CncPersistenceRow -> {
+            Toggle("Keep noise setting", row.on, "No effect found so far") {
+                actions.setCncPersistence(address, it)
+            }
+        }
+
         is PresetEqRow -> {
-            val eq = row.eq
-            // The device's own name for a preset, or its number.
-            val naming = { p: Int -> row.names[p] }
-            SettingLabel("Equaliser", naming(eq.preset) ?: "preset ${eq.preset}")
-            // What the device says it has, or its branch's fallback when it would not say.
-            Chips(row.presets, eq.preset, {
-                naming(it) ?: "preset $it"
-            }, rowGap = 8.dp) { actions.setEqPreset(address, it) }
-            EqBands(address, eq, row.bands, actions)
+            Equaliser(
+                presets = row.presets.map { row.names[it] ?: "Preset $it" },
+                chosen = row.presets.indexOf(row.eq.preset),
+                onPreset = { actions.setEqPreset(address, row.presets[it]) },
+                // The first level is Sony's CLEAR BASS, which has no frequency.
+                bands =
+                    (listOf("Clear bass") + row.bands.map(::hz))
+                        .zip(row.eq.levels) { name, gain -> Band(name, gain.toFloat()) },
+                onBands = { actions.setEqLevels(address, it) },
+            )
         }
 
         is ToneRow -> {
             val t = row.tone
-            SettingLabel(
-                "Tone",
-                "bass ${signed(t.bass)} · mid ${signed(t.mid)} · treble ${signed(t.treble)} dB",
+            Equaliser(
+                presets = BOSE_TONE.map { it.first },
+                chosen = BOSE_TONE.indexOfFirst { it.second == t },
+                onPreset = { actions.setTone(address, BOSE_TONE[it].second) },
+                bands =
+                    listOf("Bass" to t.bass, "Mid" to t.mid, "Treble" to t.treble)
+                        .map { (name, gain) -> Band(name, gain.toFloat()) },
+                onBands = { (bass, mid, treble) ->
+                    actions.setTone(address, BoseBands(bass, mid, treble))
+                },
             )
-            // Bose Music's buttons with its numbers: app presets, sent as three band writes.
-            Chips(
-                BOSE_TONE,
-                BOSE_TONE.firstOrNull { it.second == t },
-                { it.first },
-                rowGap = 8.dp,
-            ) {
-                actions.setTone(address, it.second)
-            }
         }
 
         is CurveEqRow -> {
-            CurveEqControls(row, address, actions)
+            // Named only when the table id and all ten gains match what the vendor app sends.
+            val named = JBL_CURVES.indexOfFirst { it.second == row.curve }
+            Equaliser(
+                presets = JBL_CURVES.map { it.first },
+                chosen = named,
+                onPreset = { actions.setCurve(address, JBL_CURVES[it].second) },
+                bands = row.curve.bands.map { Band(hz(it.hz), it.gain) },
+                note =
+                    JBL_EQ_PRESETS[row.curve.table]
+                        ?.takeIf { named < 0 }
+                        ?.let { "Set in JBL's app: $it" },
+            )
         }
 
-        is IdleTimerRow -> {
-            IdleTimerControls(row, address, actions)
+        is JLabEqRow -> {
+            val slots = row.presets.orEmpty()
+            Equaliser(
+                presets = slots.indices.map { if (it == 3) "Custom" else "Preset ${it + 1}" },
+                chosen = row.curve.preset,
+                onPreset = { actions.setJlabEq(address, JLabCurve(it, slots[it])) },
+                bands = row.curve.levels.map { Band("", it.toFloat()) },
+            )
+        }
+
+        is LowVolumeEqRow -> {
+            Toggle("Low-volume equaliser", row.on) { actions.setLowVolumeEq(address, it) }
         }
 
         is SpatialRow -> {
-            SpatialControls(row, address, actions)
+            val v = row.value
+            Choice(
+                "Spatial sound",
+                listOf(null) + row.modes,
+                v.mode.takeIf { v.on },
+                { it?.let { m -> words(m.name) } ?: "Off" },
+            ) { actions.setSpatial(address, Spatial(it != null, it ?: v.mode)) }
         }
 
-        is VoiceAwareRow -> {
-            val v = row.value
-            SettingRow(
-                "VoiceAware",
-                if (v.on) v.level.name.lowercase() else "off",
-                writable = true,
-                checked = v.on,
-                onChange = { actions.setVoiceAware(address, v.copy(on = it)) },
-            )
-            // Chips where the vendor app has a slider: the device takes three values.
-            Chips(VoiceLevel.entries, v.level, {
-                it.name.lowercase()
-            }) { actions.setVoiceAware(address, v.copy(level = it)) }
+        is SmartAvRow -> {
+            Choice("Smart audio & video", row.options, row.value, { words(it.name) }) {
+                actions.setSmartAv(address, it)
+            }
+        }
+
+        is DseeRow -> {
+            Toggle("DSEE Extreme", row.on) { actions.setDsee(address, it) }
+        }
+
+        is SoundQualityRow -> {
+            Choice(
+                "Bluetooth quality",
+                SoundQuality.entries,
+                row.mode,
+                {
+                    when (it) {
+                        SoundQuality.QUALITY -> "Best sound (LDAC)"
+                        SoundQuality.STABLE -> "Stable connection"
+                    }
+                },
+                note = "Changing this reconnects the headphones.",
+            ) { actions.setSoundQuality(address, it) }
+        }
+
+        is BalanceRow -> {
+            Toggle("Left / right balance", row.value.on) {
+                actions.setBalance(address, row.value.copy(on = it))
+            }
+        }
+
+        is SafeHearingRow -> {
+            Choice(
+                "Loudness limit",
+                listOf(
+                    JLabSafeHearing.Level.DB_85,
+                    JLabSafeHearing.Level.DB_95,
+                    JLabSafeHearing.Level.DEFAULT,
+                ),
+                row.level,
+                ::safeHearing,
+            ) { actions.setSafeHearing(address, it) }
+        }
+
+        is VolumeLimitRow -> {
+            Line("Volume limit", onOff(row.on))
+        }
+
+        is PsapRow -> {
+            Line("Sound amplification", onOff(row.on))
+        }
+
+        is LoudnessRow -> {
+            Line("Volume", "${row.loudness.level} of ${row.loudness.steps}")
+        }
+
+        is SpeakToChatRow -> {
+            Toggle("Speak-to-Chat", row.on, "Pauses and lets sound in when you speak") {
+                actions.setSpeakToChat(address, it)
+            }
+        }
+
+        is ChatDetailRow -> {
+            // Its details matter only while it is on.
+            if (card.settings?.get<SpeakToChatRow>()?.on != true) return
+            val d = row.detail
+            Choice("Sensitivity", ChatSensitivity.entries, d.sensitivity, { words(it.name) }) {
+                actions.setChatDetail(address, d.copy(sensitivity = it))
+            }
+            Choice(
+                "Ends after",
+                ModeOutTime.entries,
+                d.modeOutTime,
+                { if (it == ModeOutTime.NONE) "Until you tap" else "${it.seconds} s" },
+            ) { actions.setChatDetail(address, d.copy(modeOutTime = it)) }
+            Toggle("Voice passthrough", d.voiceFocus) {
+                actions.setChatDetail(address, d.copy(voiceFocus = it))
+            }
         }
 
         is SmartTalkRow -> {
             val v = row.value
-            SettingRow(
+            Choice(
                 "Smart Talk",
-                if (v.on) "hold ${v.timeout.seconds} s" else "off",
-                writable = true,
-                checked = v.on,
-                onChange = { actions.setSmartTalk(address, v.copy(on = it)) },
-            )
-            // The seconds are the wire value ([TalkTimeout]). Choosing a hold does not switch
-            // the feature on.
-            Chips(TalkTimeout.entries, v.timeout, {
-                "${it.seconds} s"
-            }) { actions.setSmartTalk(address, v.copy(timeout = it)) }
+                listOf(null) + TalkTimeout.entries,
+                v.timeout.takeIf { v.on },
+                { it?.let { t -> "For ${t.seconds} s after you speak" } ?: "Off" },
+            ) { actions.setSmartTalk(address, SmartTalk(it != null, it ?: v.timeout)) }
         }
 
-        is LowVolumeEqRow -> {
-            val on = row.on
-            SettingRow(
-                "Low volume dynamic EQ",
-                if (on) "on" else "off",
-                writable = true,
-                checked = on,
-                onChange = { actions.setLowVolumeEq(address, it) },
-            )
-        }
-
-        is SmartAvRow -> {
+        is VoiceAwareRow -> {
             val v = row.value
-            // No switch: the device has no enable byte; `off` is one of the three choices.
-            SettingLabel("Smart audio & video", v.name.lowercase())
-            // What this model has ([SmartAvRow.options]); a mode without a known payload
-            // cannot be written.
-            Chips(row.options, v, { it.name.lowercase() }) { actions.setSmartAv(address, it) }
-        }
-
-        is FindBudsRow -> {
-            FindBudsControls(row, address, actions)
-        }
-
-        is AutoPlayRow -> {
-            val on = row.on
-            SettingRow(
-                "Auto play & pause",
-                if (on) "on" else "off",
-                writable = true,
-                checked = on,
-                onChange = { actions.setAutoPlay(address, it) },
-            )
-        }
-
-        is BalanceRow -> {
-            val v = row.value
-            // The level is carried, never offered: its range is unknown.
-            SettingRow(
-                "Left / right balance",
-                if (v.on) "on, level ${v.level}" else "off",
-                writable = true,
-                checked = v.on,
-                onChange = { actions.setBalance(address, v.copy(on = it)) },
-            )
-        }
-
-        is PsapRow -> {
-            val on = row.on
-            SettingLabel("Sound amplification", if (on) "on" else "off")
-            Text(
-                "amplifies the world — this app will read it, never change it",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        is VoicePromptsRow -> {
-            VoicePromptControls(row, address, actions)
-        }
-
-        is NameRow -> {
-            NameControls(row, name, address, actions)
-        }
-
-        is ConnectionsRow -> {
-            ConnectionControls(row, address, actions)
-        }
-
-        is CncRow -> {
-            CncControls(row, address, actions)
-        }
-
-        is StandbyRow -> {
-            val st = row.standby
-            SettingLabel("Standby timer", standbyLabel(st.minutes))
-            // The vendor app's six values and its word for zero (BoseStandbyTimer.OFFERED).
-            Chips(BoseStandbyTimer.OFFERED, st.minutes, {
-                standbyLabel(it)
-            }) { actions.setStandby(address, it) }
+            Choice(
+                "VoiceAware",
+                listOf(null) + VoiceLevel.entries,
+                v.level.takeIf { v.on },
+                { it?.let { l -> words(l.name) } ?: "Off" },
+            ) { actions.setVoiceAware(address, VoiceAware(it != null, it ?: v.level)) }
         }
 
         is SelfVoiceRow -> {
-            val level = row.level
-            SettingLabel("Self voice", level.name.lowercase())
-            Chips(
-                SidetoneLevel.entries,
-                level,
-                { it.name.lowercase() },
-            ) { actions.setSelfVoice(address, it) }
-        }
-
-        is AdvancedAncRow -> {
-            AdvancedAncValues(row)
-        }
-
-        is LeAudioRow -> {
-            val on = row.on
-            SettingLabel("LE Audio", if (on) "on" else "off")
-            // Not the error colour, which is reserved for the two hearing rows.
-            Text(
-                "changing it renegotiates the audio link — read only for now",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        is AuracastRow -> {
-            val on = row.on
-            SettingLabel("Auracast", if (on) "on" else "off")
-        }
-
-        is CodecRow -> {
-            val c = row.codec
-            // A label: nothing can set a codec.
-            SettingLabel("Codec", c)
-        }
-
-        PowerOffRow -> {
-            // Last and separate, because it ends the session rather than setting something.
-            // Zero content padding so it lines up with the rows above.
-            TextButton(
-                onClick = { onPowerOff() },
-                contentPadding = PaddingValues(0.dp),
-            ) { Text("Switch off") }
-        }
-
-        is BatteryRow -> {
-            val b = row.battery
-            SettingLabel(
-                "Battery",
-                // `== true`: null means the device did not say
-                // ([org.xinutec.volume.protocol.Battery.charging]).
-                if (b.charging == true) "${b.percent}%, charging" else "${b.percent}%",
-            )
-            // Only when true: the number above then describes one cup, not the pair.
-            if (row.cupsDiffer == true) {
-                Caveat("the two cup slots disagree — this is one of them, and which is unknown")
+            // Quietest first; the device numbers them otherwise.
+            val order =
+                listOf(
+                    SidetoneLevel.OFF,
+                    SidetoneLevel.LOW,
+                    SidetoneLevel.MEDIUM,
+                    SidetoneLevel.HIGH,
+                )
+            Choice("Hear your own voice", order, row.level, { words(it.name) }) {
+                actions.setSelfVoice(address, it)
             }
         }
 
-        // Its own scale, never a percentage ([BoseVolume]). A label, not a control: a
-        // volume is never raised above where it was found.
-        is LoudnessRow -> {
-            val v = row.loudness
-            SettingLabel("Volume", "${v.level} of ${v.steps}")
+        is SonyButtonRow -> {
+            // The device's list, never the enum's, which has actions this one lacks.
+            Choice("Custom button", row.options, row.action, ::buttonLabel) {
+                actions.setSonyButton(address, it)
+            }
         }
 
-        // Two cells that really differ (seen drifting 90/90 -> 70/60). Left and right
-        // checked against the vendor app's icons ([JLabBattery]).
-        is BudBatteryRow -> {
-            val b = row.battery
-            SettingLabel("Battery", "L ${b.left.percent}%  ·  R ${b.right.percent}%")
-        }
-
-        is JLabEqRow -> {
-            JLabEqControls(row, address, actions)
-        }
-
-        is SafeHearingRow -> {
-            SafeHearingControls(row, address, actions)
-        }
-
-        is JLabTouchRow -> {
-            val m = row.bindings
-            SettingLabel("Touch controls", "${m.size} bindings")
-            // Grouped by gesture: both sides carry identical maps in every capture ([JLabTouch]).
-            for (tap in JLabTouch.Tap.entries) {
-                val action = m[JLabTouch.Side.FIRST to tap] ?: continue
-                Text(
-                    "${tap.name.lowercase().replace('_', ' ')} — " +
-                        action.name.lowercase().replace('_', ' '),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+        is BoseButtonRow -> {
+            Choice("Action button", BoseButton.Action.entries, row.action, { words(it.name) }) {
+                actions.setButton(address, it)
             }
         }
 
         is GesturesRow -> {
-            GestureControls(row, address, actions)
-        }
-
-        is VolumeLimitRow -> {
-            val on = row.on
-            // A value with no switch, and a sentence saying why. The device would accept the
-            // write; this app does not offer it.
-            SettingLabel("Volume limit", if (on) "on" else "off")
-            Text(
-                "hearing protection — this app will read it, never change it",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
+            var open by remember { mutableStateOf(false) }
+            val set = row.bindings.values.count { it != GestureAction.NONE }
+            Line(
+                "Buttons and taps",
+                "$set of ${row.bindings.size} set",
+                Modifier.clickable {
+                    open =
+                        true
+                },
             )
+            if (open) {
+                Sheet("Buttons and taps", onDismiss = { open = false }) {
+                    for ((g, action) in row.bindings) {
+                        Choice(
+                            g.label.replaceFirstChar { it.uppercase() },
+                            GestureAction.offerable,
+                            action,
+                            { a -> a.label.replaceFirstChar { it.uppercase() } },
+                            note = "Not every control takes every action. A refused one is undone.",
+                        ) { actions.setGesture(address, g, it) }
+                    }
+                }
+            }
         }
 
-        is CncPersistenceRow -> {
-            val on = row.on
-            // Not what the name suggests: with this on and off, the mode and level both
-            // survived a power cycle (BoseCncPersistence).
-            SettingRow(
-                "Keep noise setting",
-                if (on) "on — mode and level return either way" else "off",
-                writable = true,
-                checked = on,
-                onChange = { actions.setCncPersistence(address, it) },
-                refusal = null,
-            )
-        }
-
-        is MultipointRow -> {
-            val on = row.on
-            SettingRow(
-                "Two devices at once",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                checked = on,
-                onChange = { actions.setMultipoint(address, it) },
-                refusal = row.writability.refusal,
-            )
-        }
-
-        is DseeRow -> {
-            val on = row.on
-            SettingRow(
-                "DSEE Extreme",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                refusal = row.writability.refusal,
-                checked = on,
-                onChange = { actions.setDsee(address, it) },
-            )
-        }
-
-        is PauseOnRemovalRow -> {
-            val on = row.on
-            SettingRow(
-                "Pause when removed",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                refusal = row.writability.refusal,
-                checked = on,
-                onChange = { actions.setPauseOnRemoval(address, it) },
-            )
-        }
-
-        is SpeakToChatRow -> {
-            val on = row.on
-            SettingRow(
-                "Speak-to-Chat",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                refusal = row.writability.refusal,
-                checked = on,
-                onChange = { actions.setSpeakToChat(address, it) },
-            )
-        }
-
-        is ChatDetailRow -> {
-            ChatDetailControls(row, address, actions)
+        is JLabTouchRow -> {
+            // Both sides carry the same map in every capture ([JLabTouch]).
+            val taps =
+                JLabTouch.Tap.entries.mapNotNull { tap ->
+                    row.bindings[JLabTouch.Side.FIRST to tap]
+                        ?.let { "${words(tap.name)}: ${words(it.name).lowercase()}" }
+                }
+            Line("Touch controls", taps.joinToString("\n"))
         }
 
         is TouchPanelRow -> {
-            val on = row.on
-            // Sony's words, shortened. The note says that taps are being ignored on purpose.
-            SettingRow(
-                "Touch sensor control panel",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                refusal = row.writability.refusal,
-                checked = on,
-                onChange = { actions.setTouchPanel(address, it) },
-                note = "when off, the earcup ignores taps and swipes",
-            )
+            Toggle("Touch controls", row.on) { actions.setTouchPanel(address, it) }
         }
 
-        is VoiceGuidanceRow -> {
-            val on = row.on
-            SettingRow(
-                "Voice guidance",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                refusal = row.writability.refusal,
-                checked = on,
-                onChange = { actions.setVoiceGuidance(address, it) },
-                note = "spoken prompts; switching it on may say so out loud",
-            )
+        is PauseOnRemovalRow -> {
+            Toggle("Pause when taken off", row.on) { actions.setPauseOnRemoval(address, it) }
         }
 
-        is FocusOnVoiceRow -> {
-            val on = row.on
-            // Always shown, switchable only in ambient; the sentence says so.
-            SettingRow(
-                "Focus on Voice",
-                if (on) "on" else "off",
-                writable = row.writability.open,
-                checked = on,
-                onChange = { actions.setFocusOnVoice(address, it) },
-                note =
-                    if (row.writability == Writability.NotNow) {
-                        "switch to Ambient to change this"
-                    } else {
-                        null
-                    },
-            )
+        is AutoPlayRow -> {
+            Toggle("Pause when taken off", row.on) { actions.setAutoPlay(address, it) }
+        }
+
+        is IdleTimerRow -> {
+            val v = row.timer
+            Choice(
+                "Switch off when idle",
+                listOf(null) + JBL_IDLE_MINUTES,
+                v.minutes.takeIf { v.on },
+                { it?.let { m -> "After ${minutes(m)}" } ?: "Never" },
+            ) { actions.setTimedOff(address, TimedOff(it != null, it ?: v.minutes)) }
+        }
+
+        is StandbyRow -> {
+            Choice(
+                "Switch off when idle",
+                BoseStandbyTimer.OFFERED,
+                row.standby.minutes,
+                { if (it == 0) "Never" else "After ${minutes(it)}" },
+            ) { actions.setStandby(address, it) }
         }
 
         is AutoOffRow -> {
-            val mode = row.mode
-            SettingLabel("Power off", autoOffLabel(mode))
-            Chips(AutoOff.entries, mode, { autoOffLabel(it) }) { actions.setAutoOff(address, it) }
+            Toggle("Switch off when taken off", row.mode == AutoOff.WHEN_REMOVED) {
+                actions.setAutoOff(address, if (it) AutoOff.WHEN_REMOVED else AutoOff.NEVER)
+            }
         }
 
-        is SoundQualityRow -> {
-            val mode = row.mode
-            SettingLabel("Sound quality", qualityLabel(mode))
-            Chips(
-                SoundQuality.entries,
-                mode,
-                { qualityLabel(it) },
-            ) { actions.setSoundQuality(address, it) }
-            // Warned before the tap: it drops the link and brings it back.
-            Text(
-                "changing this reconnects the headphones",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        PowerOffRow -> {
+            val ask =
+                askFirst(
+                    "Switch off ${card.name}?",
+                    "Only their own button switches them on again.",
+                    "Switch off",
+                ) { actions.powerOff(address) }
+            Line("Switch off now", null, Modifier.clickable(onClick = ask))
+        }
+
+        is MultipointRow -> {
+            if (row.writable) {
+                Toggle("Two devices at once", row.on) { actions.setMultipoint(address, it) }
+            } else {
+                Line(
+                    "Two devices at once",
+                    "${onOff(row.on)}. These headphones refuse to change it.",
+                )
+            }
+        }
+
+        is ConnectionsRow -> {
+            for (d in row.devices) {
+                val name = d.name ?: d.address.hex
+                val ask =
+                    askFirst(
+                        "Forget $name?",
+                        "It has to be paired again to use these headphones.",
+                        "Forget",
+                    ) { actions.forgetDevice(address, d.address) }
+                // Forgetting a connected device would also disconnect it, and this phone is one.
+                Line(name, if (d.connected) "Connected" else "Paired") {
+                    if (!d.connected) TextButton(onClick = ask) { Text("Forget") }
+                }
+            }
+            // No way back from here: pairing mode times out by itself.
+            Line(
+                if (row.pairing == true) "Ready to pair" else "Pair another device",
+                modifier = Modifier.clickable { actions.startPairing(address) },
             )
         }
 
-        is SonyButtonRow -> {
-            SettingLabel("Button", prettyAction(row.action.name))
-            // The device's list, never `SonyButton.Action.entries`, which includes
-            // `VOLUME_CONTROL` ([SonyButtonRow.options]).
-            Chips(
-                row.options,
-                row.action,
-                { prettyAction(it.name) },
-            ) { actions.setSonyButton(address, it) }
+        is CodecRow -> {
+            Line("Codec", row.codec)
         }
 
-        is BoseButtonRow -> {
-            SettingLabel("Button", prettyAction(row.action.name))
-            Chips(BoseButton.Action.entries, row.action, {
-                prettyAction(it.name)
-            }) { actions.setButton(address, it) }
+        is LeAudioRow -> {
+            Line("LE Audio", onOff(row.on))
+        }
+
+        is AuracastRow -> {
+            Line("Auracast", onOff(row.on))
+        }
+
+        is NameRow -> {
+            // The device's own name; the phone keeps a record that a rename does not touch.
+            val held = row.held ?: card.name
+            var renaming by remember { mutableStateOf(false) }
+            Line("Name", held, Modifier.clickable { renaming = true })
+            if (renaming) {
+                RenameDialog(held, onDismiss = { renaming = false }) {
+                    renaming = false
+                    actions.setName(address, it)
+                }
+            }
+        }
+
+        is VoicePromptsRow -> {
+            if (row.writable) {
+                Toggle("Voice prompts", row.on) { actions.setVoicePrompts(address, it) }
+                val now = row.language
+                if (row.on && now != null) {
+                    Choice("Language", row.languages, now, ::language) {
+                        actions.setPromptLanguage(address, it)
+                    }
+                }
+            } else {
+                Line("Voice prompts", onOff(row.on))
+            }
+        }
+
+        is VoiceGuidanceRow -> {
+            Toggle("Voice guidance", row.on) { actions.setVoiceGuidance(address, it) }
+        }
+
+        is FindBudsRow -> {
+            FindBuds(row, address, actions)
+        }
+
+        // In the header, not in the list.
+        is BatteryRow, is BudBatteryRow -> {}
+    }
+}
+
+private fun buttonLabel(a: SonyButton.Action) =
+    when (a) {
+        SonyButton.Action.GOOGLE_ASSISTANT -> "Google Assistant"
+        SonyButton.Action.AMAZON_ALEXA -> "Amazon Alexa"
+        else -> words(a.name)
+    }
+
+/** The QC45's own modes: the selector is on the card; here is what can be done with them. */
+@Composable
+private fun CncModeRows(row: CncRow, address: String, actions: SettingActions) {
+    val m = row.cnc.current
+    if (m != null && m.editable) {
+        Level(
+            "Ambient",
+            m.level,
+            BoseCncModes.QUIETEST..BoseCncModes.MOST_AWARE,
+            onRelease = { actions.setCncLevel(address, m.slot, it) },
+        )
+        if (m.windBlockMutable) {
+            Toggle("Wind block", m.windBlock, "Sets the level by itself") {
+                actions.setWindBlock(address, m.slot, it)
+            }
+        }
+        val ask =
+            askFirst("Delete ${m.name}?", "Its level, ${m.level}, is not kept.", "Delete") {
+                actions.deleteCncMode(address, m.slot)
+            }
+        Line("Delete ${m.name}", null, Modifier.clickable(onClick = ask))
+    }
+    val free = row.cnc.free ?: return
+    var adding by remember { mutableStateOf(false) }
+    Line("Add a mode", modifier = Modifier.clickable { adding = true })
+    if (adding) {
+        // The vendor's names for this product, not all it knows ([BosePromptName.OFFERED]).
+        Picker("Add a mode", BosePromptName.OFFERED, null, { it.label }, onDismiss = {
+            adding =
+                false
+        }) {
+            adding = false
+            actions.createCncMode(address, free, it, NEW_MODE_LEVEL)
         }
     }
 }
 
+/**
+ * An action, not a setting: nothing reports whether a bud is sounding, so a chip shows
+ * what was last asked for. A bud that reports itself in an ear gets no chip: the tone
+ * is piercing.
+ */
 @Composable
-private fun CncControls(row: CncRow, address: String, actions: SettingActions) {
-    val cnc = row.cnc
-    var confirmDelete by remember { mutableStateOf<BoseCncModes.Mode?>(null) }
-    var addingAt by remember { mutableStateOf<Int?>(null) }
-
-    confirmDelete?.let { m ->
-        // Says what cannot be undone: the level and the name go, and this app cannot
-        // restore them.
-        ConfirmDialog(
-            "Delete ${m.name}?",
-            "The headphones keep four mode slots and two are built in. " +
-                "Deleting ${m.name} frees its slot; its level of ${m.level} is not kept.",
-            yes = "Delete",
-            no = "Keep it",
-            destructive = true,
-            onNo = { confirmDelete = null },
-        ) {
-            actions.deleteCncMode(address, m.slot)
-            confirmDelete = null
-        }
-    }
-
-    addingAt?.let { slot ->
-        AlertDialog(
-            onDismissRequest = { addingAt = null },
-            title = { Text("Add a mode") },
-            // The vendor's ten names for this product, not all 37 it knows (see OFFERED).
-            text = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (n in BosePromptName.OFFERED) {
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                // Created at the vendor app's starting level; the slider
-                                // then moves it.
-                                actions.createCncMode(address, slot, n, NEW_MODE_LEVEL)
-                                addingAt = null
-                            },
-                            label = { Text(n.label) },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { addingAt = null }) { Text("Cancel") }
-            },
-        )
-    }
-    // The device's own mode names; nothing here supplies a label.
-    SettingLabel("Noise control", cnc.current?.name ?: "unknown mode")
-    Chips(cnc.modes, cnc.modes.firstOrNull { it.slot == cnc.active }, { it.name }) {
-        actions.setCncMode(address, it.slot)
-    }
-    cnc.current?.let { m ->
-        if (m.editable) {
-            // Only the owner's modes get a slider: Quiet and Aware are not editable.
-            var level by
-                remember(m.slot, m.level) {
-                    mutableFloatStateOf(m.level.toFloat())
-                }
-            SettingLabel("Level", "${level.toInt()} of ${BoseCncModes.MOST_AWARE}")
-            Slider(
-                value = level,
-                onValueChange = { level = it },
-                // On release: the vendor app sends a frame per slider position.
-                onValueChangeFinished = {
-                    actions.setCncLevel(address, m.slot, level.toInt())
-                },
-                valueRange =
-                    BoseCncModes.QUIETEST.toFloat()..BoseCncModes.MOST_AWARE.toFloat(),
-                steps = BoseCncModes.MOST_AWARE - 1,
-            )
-            // Only where the device marks the toggle mutable (`[41]` bit 3; clear on Quiet
-            // and Aware).
-            if (m.windBlockMutable) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        SettingLabel(
-                            "Wind block",
-                            // Says the cost: switching it on drops the level to 0.
-                            if (m.windBlock) {
-                                "on — the headphones set the level"
-                            } else {
-                                "off"
-                            },
-                        )
-                    }
-                    Switch(
-                        checked = m.windBlock,
-                        onCheckedChange = {
-                            actions.setWindBlock(address, m.slot, it)
-                        },
-                    )
-                }
-            }
-            // Only for modes the device calls editable; the driver checks again against a
-            // fresh list, because the list order moves.
-            TextButton(onClick = { confirmDelete = m }) {
-                Text("Delete ${m.name}", color = MaterialTheme.colorScheme.error)
-            }
-        }
-    }
-    // A free slot cannot be found from the mode list (an emptied slot still has a
-    // full record); `cnc.free` reads `1f 08`.
-    cnc.free?.let { slot ->
-        TextButton(onClick = { addingAt = slot }) { Text("Add a mode") }
-    }
-}
-
-@Composable
-private fun FindBudsControls(row: FindBudsRow, address: String, actions: SettingActions) {
-    val worn = row.inEar
-    // An action, not a setting: nothing reports beeping state ([JblBeeping.status]
-    // reads `00` while a bud sounds). A bud that reports itself in an ear gets no chip,
-    // and the subtitle names it, so the missing chip does not look like a bug.
-    val skipped =
-        listOfNotNull(
-            if (worn.left) "left" else null,
-            if (worn.right) "right" else null,
-        )
-    SettingLabel(
+private fun FindBuds(row: FindBudsRow, address: String, actions: SettingActions) {
+    val (worn, loose) = Bud.entries.partition { row.inEar.worn(it) }
+    Line(
         "Find my buds",
-        when (skipped.size) {
-            2 -> "both are in your ears"
-            1 -> "sounds a loud tone · ${skipped.first()} is in your ear"
-            else -> "sounds a loud tone"
+        when (worn.size) {
+            0 -> "Plays a loud tone"
+            1 -> "The ${worn.single().label} one is in your ear"
+            else -> "Both are in your ears"
         },
-    )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (bud in Bud.entries) {
-            val side = bud.label
-            // Keyed: a bud going into an ear removes a chip mid-composition.
-            key(side) {
-                if (!worn.worn(bud)) {
-                    // What was last asked for, never what the device says (it will not
-                    // say). One
-                    // alternating chip, like the vendor's. Can go stale if the tone stops
-                    // by itself.
-                    var asked by remember(address) { mutableStateOf(false) }
-                    FilterChip(
-                        selected = asked,
-                        onClick = {
-                            actions.findBud(address, bud, !asked)
-                            asked = !asked
-                        },
-                        label = { Text(if (asked) "stop $side" else "sound $side") },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatDetailControls(row: ChatDetailRow, address: String, actions: SettingActions) {
-    val d = row.detail
-    // Three controls, one frame: each chip sends the whole [ChatDetail] with one field
-    // changed ([SonyChatDetail]).
-    //
-    // Titles are Sony's. Exception: Sony also titles the ambient-mode `AsmId` setting
-    // "Voice passthrough", so that row below keeps "Focus on Voice" to keep the two
-    // apart. Chip labels are this app's ("auto", "high", "low"), not Sony's
-    // "H Sensitivity".
-    SettingLabel("Voice Detect Sensitivity", d.sensitivity.name.lowercase())
-    Chips(ChatSensitivity.entries, d.sensitivity, {
-        it.name.lowercase()
-    }) { actions.setChatDetail(address, d.copy(sensitivity = it)) }
-    SettingRow(
-        "Voice passthrough",
-        if (d.voiceFocus) "on" else "off",
-        writable = true,
-        checked = d.voiceFocus,
-        onChange = { actions.setChatDetail(address, d.copy(voiceFocus = it)) },
-        note = "filters in voices while suppressing noise",
-    )
-    // Seconds from the device's capability reply.
-    SettingLabel(
-        "Time until the mode closes",
-        if (d.modeOutTime == ModeOutTime.NONE) {
-            "not until you tap"
-        } else {
-            "${d.modeOutTime.seconds} s"
-        },
-    )
-    Chips(ModeOutTime.entries, d.modeOutTime, {
-        if (it.seconds ==
-            0
-        ) {
-            "never"
-        } else {
-            "${it.seconds} s"
-        }
-    }) { actions.setChatDetail(address, d.copy(modeOutTime = it)) }
-}
-
-@Composable
-private fun JLabEqControls(row: JLabEqRow, address: String, actions: SettingActions) {
-    val c = row.curve
-    SettingLabel("Equalizer", "preset ${c.preset}")
-    Text(
-        c.levels.joinToString(" ") { it.toString() },
-        style = MaterialTheme.typography.bodySmall,
-    )
-    // The warning stays with the control: every stored preset is flat while the live
-    // curve has two bands cut, so choosing one raises them.
-    Text(
-        "the stored presets are flat — choosing one raises this curve's two cut bands",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-    )
-    // The curves come from the device (`71`), so a chip sends what the slot holds.
-    row.presets?.let { presets ->
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            presets.forEachIndexed { i, levels ->
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (bud in loose) {
+                var asked by remember(address) { mutableStateOf(false) }
                 FilterChip(
-                    selected = i == c.preset,
-                    onClick = { actions.setJlabEq(address, JLabCurve(i, levels)) },
-                    label = { Text(if (i == 3) "custom" else "eq ${i + 1}") },
+                    selected = asked,
+                    onClick = {
+                        asked = !asked
+                        actions.findBud(address, bud, asked)
+                    },
+                    label = { Text(words(bud.label)) },
                 )
             }
         }
     }
-}
-
-@Composable
-private fun GestureControls(row: GesturesRow, address: String, actions: SettingActions) {
-    val map = row.bindings
-    SettingLabel(
-        "Controls",
-        "${map.count { it.value != GestureAction.NONE }} of ${map.size} assigned",
-    )
-    // The device accepts actions one at a time and cannot be asked in advance (`aa 13`
-    // is analytics, and the vendor's gesture config has no entry for this model), so
-    // the app tries, as the vendor app does. The restore in
-    // `Drivers.JblBes.writeGesture` makes that safe.
-    var editing by remember(address) { mutableStateOf<Gesture?>(null) }
-    editing?.let { g ->
-        GesturePicker(
-            gesture = g,
-            current = map[g],
-            onPick = {
-                editing = null
-                actions.setGesture(address, g, it)
-            },
-            onDismiss = { editing = null },
-        )
-    }
-    for (g in Gesture.entries) {
-        val action = map[g] ?: continue
-        // `clickable`, not a TextButton: its 48 dp minimum height made the list sprawl.
-        // The row spans the card's width, so the target is still large.
-        Text(
-            "${g.label} — ${action.label}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { editing = g }
-                    .padding(vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun NameControls(row: NameRow, name: String, address: String, actions: SettingActions) {
-    var renaming by remember(address) { mutableStateOf(false) }
-    // The device's name, falling back to the bonded one only when it will not say:
-    // Android keeps its own record, and showing it made a rename look like a no-op.
-    val held = row.held ?: name
-    SettingLabel("Name", held)
-    TextButton(onClick = { renaming = true }) { Text("Rename") }
-    if (renaming) {
-        RenameDialog(
-            current = held,
-            onDismiss = { renaming = false },
-            onConfirm = {
-                renaming = false
-                actions.setName(address, it)
-            },
-        )
-    }
-}
-
-@Composable
-private fun ConnectionControls(row: ConnectionsRow, address: String, actions: SettingActions) {
-    SettingLabel("Connections", "")
-    for (d in row.devices) {
-        // The name, with the address only as a fallback.
-        SettingLabel(
-            "  ${d.name ?: d.address.hex}",
-            if (d.connected) "connected" else "paired",
-        )
-        // Only when not connected: forgetting a live device also disconnects it, and the
-        // phone drawing this card is always connected.
-        if (!d.connected) {
-            TextButton(onClick = { actions.forgetDevice(address, d.address) }) {
-                Text("Forget")
-            }
-        }
-    }
-    // One button, no toggle: leaving pairing mode has never been sent and the mode
-    // times out by itself.
-    TextButton(onClick = { actions.startPairing(address) }) {
-        Text(if (row.pairing == true) "Ready to connect" else "Connect new")
-    }
-}
-
-@Composable
-private fun AdvancedAncValues(row: AdvancedAncRow) {
-    val a = row.value
-    SettingLabel("Customize ANC", a.tuning?.name?.lowercase() ?: "unknown tuning")
-    // Raw numbers with their key names, not sliders: their range is unknown.
-    val detail =
-        listOfNotNull(
-            a.manualLevel?.let { "manual level $it" },
-            a.ambientLevel?.let { "ambient level $it" },
-            a.leakageCompensation?.let { "leakage $it" },
-            a.autoCompensation?.let { "auto comp $it" },
-            a.earCanalCompensation?.let { "ear canal $it" },
-        )
-    if (detail.isNotEmpty()) {
-        Text(
-            detail.joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SafeHearingControls(row: SafeHearingRow, address: String, actions: SettingActions) {
-    val level = row.level
-    // The label names the direction ("Default" is the least protective). Chips are
-    // ordered most protective first, the reverse of the device's numbering.
-    SettingLabel("Safe hearing", safeHearingLabel(level))
-    Text(
-        "hearing protection — raising this raises how loud they can get",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-    )
-    Chips(
-        listOf(
-            JLabSafeHearing.Level.DB_85,
-            JLabSafeHearing.Level.DB_95,
-            JLabSafeHearing.Level.DEFAULT,
-        ),
-        level,
-        ::safeHearingLabel,
-    ) { actions.setSafeHearing(address, it) }
-}
-
-@Composable
-private fun SpatialControls(row: SpatialRow, address: String, actions: SettingActions) {
-    val v = row.value
-    SettingRow(
-        "Spatial sound",
-        if (v.on) v.mode.name.lowercase() else "off",
-        writable = true,
-        checked = v.on,
-        onChange = { actions.setSpatial(address, v.copy(on = it)) },
-    )
-    // Unlike the vendor app's, these chips do not switch Spatial on: its frame carries
-    // mode and enable together, and this sends `v.on` as the enable byte. Offered while
-    // off because the device remembers the mode. [SpatialRow.modes], not
-    // [SpatialMode.entries]: the JLab has no Game.
-    Chips(
-        row.modes,
-        v.mode,
-        { it.name.lowercase() },
-    ) { actions.setSpatial(address, v.copy(mode = it)) }
-}
-
-@Composable
-private fun IdleTimerControls(row: IdleTimerRow, address: String, actions: SettingActions) {
-    val v = row.timer
-    SettingRow(
-        "Power off when idle",
-        if (v.on) "after ${idleLabel(v.minutes)}" else "off",
-        writable = true,
-        checked = v.on,
-        onChange = { actions.setTimedOff(address, v.copy(on = it)) },
-    )
-    // Offered while off: the device keeps the timeout across a switch-off, and setting
-    // one while off is inaudible.
-    Chips(JBL_IDLE_MINUTES, v.minutes, {
-        idleLabel(it)
-    }) { actions.setTimedOff(address, v.copy(minutes = it)) }
-}
-
-@Composable
-private fun VoicePromptControls(row: VoicePromptsRow, address: String, actions: SettingActions) {
-    val on = row.on
-    SettingRow(
-        "Voice prompts",
-        row.language
-            ?.name
-            ?.lowercase()
-            ?.replace('_', ' ') ?: "",
-        // Only the Bose driver has a writer.
-        writable = row.writability.open,
-        checked = on,
-        onChange = { actions.setVoicePrompts(address, it) },
-    )
-    // The device's own language list, not the enum (this unit has 13 of 22). Offered
-    // while off: the language survives the switch.
-    Chips(row.languages, row.language, {
-        it.name.lowercase().replace('_', ' ')
-    }) { actions.setPromptLanguage(address, it) }
-}
-
-@Composable
-private fun CurveEqControls(row: CurveEqRow, address: String, actions: SettingActions) {
-    val c = row.curve
-    // The name is looked up from both the table id and the ten gains, so "Jazz" shows
-    // only if both match what the app sent; otherwise "custom" with the table id.
-    SettingLabel(
-        "Equaliser",
-        JBL_CURVES.firstOrNull { it.second == c }?.first
-            ?: "custom · ${JBL_EQ_PRESETS[c.table] ?: "table ${c.table.id}"}",
-    )
-    Chips(JBL_CURVES, JBL_CURVES.firstOrNull { it.second == c }, { it.first }, rowGap = 8.dp) {
-        actions.setCurve(address, it.second)
-    }
-    Text(
-        // Non-breaking space, so a line never breaks between a band and its gain.
-        c.bands.joinToString(" · ") { "${hz(it.hz)}\u00A0${db(it.gain)}" },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }

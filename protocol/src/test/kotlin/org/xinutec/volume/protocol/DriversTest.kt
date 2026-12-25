@@ -346,7 +346,7 @@ class DriversTest {
                 "3e 0c 00 00 00 00 02 66 02 76 3c" to
                     "3e 0c 00 00 00 00 08 67 02 01 02 00 01 01 14 96 3c",
             )
-        assertEquals(Focus(on = true, settable = true), Drivers.SonyXm4().readFocus(ambient))
+        assertEquals(true, Drivers.SonyXm4().readFocusOnVoice(ambient))
         ambient.assertDrained()
 
         // In ANC the value is readable; only the control goes.
@@ -355,7 +355,7 @@ class DriversTest {
                 "3e 0c 00 00 00 00 02 66 02 76 3c" to
                     "3e 0c 00 00 00 00 08 67 02 01 02 02 01 00 00 83 3c",
             )
-        assertEquals(Focus(on = false, settable = false), Drivers.SonyXm4().readFocus(anc))
+        assertEquals(false, Drivers.SonyXm4().readFocusOnVoice(anc))
 
         // OFF is not ambient either: `on` is false, so the check cannot use the nc byte alone.
         val off =
@@ -363,7 +363,7 @@ class DriversTest {
                 "3e 0c 00 00 00 00 02 66 02 76 3c" to
                     "3e 0c 00 00 00 00 08 67 02 00 02 00 01 00 14 94 3c",
             )
-        assertEquals(false, Drivers.SonyXm4().readFocus(off).settable)
+        assertEquals(false, Drivers.SonyXm4().readFocusOnVoice(off))
     }
 
     /**

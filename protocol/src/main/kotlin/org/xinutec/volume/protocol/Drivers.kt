@@ -730,7 +730,7 @@ object Drivers {
          * without it answers only an ACK.
          */
         override fun prepare(t: Transport) {
-            exchangeFramed(t, SonyPayload.table1(0x00, 0x00))
+            tell(t, SonyPayload.table1(0x00, 0x00))
         }
 
         private companion object {
@@ -770,7 +770,7 @@ object Drivers {
             val on: Byte = if (mode == AncMode.OFF) 0x00 else 0x01
             val nc: Byte = if (mode == AncMode.ANC) 0x02 else 0x00
             val ambient: Byte = if (mode == AncMode.ANC) 0x00 else AMBIENT_MAX
-            exchangeFramed(t, SonyPayload.table1(0x68, TYPE, on, 0x02, nc, 0x01, NORMAL, ambient))
+            tell(t, SonyPayload.table1(0x68, TYPE, on, 0x02, nc, 0x01, NORMAL, ambient))
         }
 
         /**
@@ -782,30 +782,19 @@ object Drivers {
 
         /** Voice guidance, the spoken prompts. Table 2; see [SonyVoiceGuidance]. */
         fun readVoiceGuidance(t: Transport): Boolean? =
-            exchangeFramed(t, SonyVoiceGuidance.get(), SonyVoiceGuidance.RET)
-                ?.let(SonyVoiceGuidance::state)
+            ask(t, SonyVoiceGuidance.get(), SonyVoiceGuidance::state)
 
         /**
          * The notify echoes the value; [setVoiceGuidance] still re-reads. Turning it on
          * can make the headphones speak.
          */
         internal fun writeVoiceGuidance(t: Transport, on: Boolean): Boolean? =
-            exchangeFramed(t, SonyVoiceGuidance.set(on), SonyVoiceGuidance.NOTIFY)
-                ?.let(SonyVoiceGuidance::state)
+            ask(t, SonyVoiceGuidance.set(on), SonyVoiceGuidance::state)
 
         /** Writes, then confirms with a read. */
         fun setVoiceGuidance(t: Transport, on: Boolean): Confirmation<Boolean> {
             writeVoiceGuidance(t, on)
             return confirm(on, readVoiceGuidance(t))
-        }
-
-        /**
-         * Focus on Voice and whether it can be set, from one `67 02` read: each extra
-         * exchange is another chance for a notification to put the session one behind.
-         */
-        fun readFocus(t: Transport): Focus {
-            val asm = current(t) ?: return Focus(null, settable = false)
-            return Focus(asm.focus, settable = asm.ambient)
         }
 
         fun setFocusOnVoice(t: Transport, on: Boolean): Confirmation<Boolean> {
@@ -814,15 +803,14 @@ object Drivers {
             if (!before.ambient) {
                 return Confirmation.Contradicted(before.focus ?: return Confirmation.Unverifiable)
             }
-            exchangeFramed(t, before.withFocus(on))
+            tell(t, before.withFocus(on))
             val after = current(t)?.focus
             settle(t)
             return confirm(on, after)
         }
 
         /** The `67 02 …` frame, or null if the device did not answer with one. */
-        private fun current(t: Transport): Asm? =
-            exchangeFramed(t, SonyPayload.table1(0x66, TYPE))?.let(Asm::of)
+        private fun current(t: Transport): Asm? = ask(t, SonyPayload.table1(0x66, TYPE), Asm::of)
 
         /**
          * `67 02 <NcAsmEffect> 02 <NcDualSingleValue> 01 <AsmId> <ambient 0-20>`. The
@@ -868,15 +856,14 @@ object Drivers {
          * Customs; `a1` reads flat), `16`, `17`. The menu has more, and no frame lists
          * them.
          */
-        override fun readEq(t: Transport): EqSetting? =
-            exchangeFramed(t, SonyEq.get())?.let(SonyEq::state)
+        override fun readEq(t: Transport): EqSetting? = ask(t, SonyEq.get(), SonyEq::state)
 
         /**
          * The reply holds two frames, the ack and a `NTFY_PARAM` with the resulting
-         * state; [exchangeFramed] takes the last DATA frame, so this returns the state.
+         * state; [ask] takes the last frame that decodes, so this returns the state.
          */
         override fun writeEq(t: Transport, preset: Int): EqSetting? =
-            exchangeFramed(t, SonyEq.set(preset))?.let(SonyEq::state)
+            ask(t, SonyEq.set(preset), SonyEq::state)
 
         /**
          * Sets the band levels of the selected preset. The reply is only an ack, so the
@@ -885,21 +872,20 @@ object Drivers {
          * reporting the real slot.
          */
         fun setEqLevels(t: Transport, levels: List<Int>): Confirmation<EqSetting> {
-            exchangeFramed(t, SonyEq.setLevels(levels))
+            tell(t, SonyEq.setLevels(levels))
             return confirmBy(readEq(t)) { it.levels == levels }
         }
 
         /** The band table; it did not change across presets in any capture. */
         override fun bands(t: Transport): List<Int> =
-            exchangeFramed(t, SonyEq.getBands())?.let(SonyEq::bands) ?: emptyList()
+            ask(t, SonyEq.getBands()) { SonyEq.bands(it).ifEmpty { null } }.orEmpty()
 
         /**
          * Which presets this pair has. Empty means it would not say, not that it has
          * none: callers keep their current menu.
          */
         fun readEqPresets(t: Transport): List<Int> =
-            exchangeFramed(t, SonyEqCapability.get(), SonyEqCapability.RET)
-                ?.let(SonyEqCapability::presets)
+            ask(t, SonyEqCapability.get()) { SonyEqCapability.presets(it)?.ifEmpty { null } }
                 ?: emptyList()
 
         /**
@@ -907,19 +893,17 @@ object Drivers {
          * the link drops; callers watch the radio.
          */
         fun powerOff(t: Transport) {
-            exchangeFramed(t, SonyPowerOff.off())
+            tell(t, SonyPowerOff.off())
         }
 
         /** The codec the link settled on. Read only; see [SonyCodec]. */
-        fun readCodec(t: Transport): String? =
-            exchangeFramed(t, SonyCodec.get(), SonyCodec.RET)?.let(SonyCodec::state)
+        fun readCodec(t: Transport): String? = ask(t, SonyCodec.get(), SonyCodec::state)
 
-        fun readAutoOff(t: Transport): AutoOff? =
-            exchangeFramed(t, SonyAutoOff.get())?.let(SonyAutoOff::state)
+        fun readAutoOff(t: Transport): AutoOff? = ask(t, SonyAutoOff.get(), SonyAutoOff::state)
 
         /** The notify echoes the value set, so this is confirmable from the reply. */
         internal fun writeAutoOff(t: Transport, mode: AutoOff): AutoOff? =
-            exchangeFramed(t, SonyAutoOff.set(mode))?.let(SonyAutoOff::state)
+            ask(t, SonyAutoOff.set(mode), SonyAutoOff::state)
 
         /** The notify, or a read when nothing came back. */
         fun setAutoOff(t: Transport, mode: AutoOff): Confirmation<AutoOff> =
@@ -930,37 +914,30 @@ object Drivers {
          * notify is a valid answer to a read that raced it.
          */
         fun readChatDetail(t: Transport): ChatDetail? =
-            exchangeFramed(t, SonyChatDetail.get(), SonyChatDetail.RET, SonyChatDetail.NOTIFY)
-                ?.let(SonyChatDetail::state)
+            ask(t, SonyChatDetail.get(), SonyChatDetail::state)
 
         internal fun writeChatDetail(t: Transport, detail: ChatDetail): ChatDetail? =
-            exchangeFramed(
-                t,
-                SonyChatDetail.set(detail),
-                SonyChatDetail.RET,
-                SonyChatDetail.NOTIFY,
-            )?.let(SonyChatDetail::state)
+            ask(t, SonyChatDetail.set(detail), SonyChatDetail::state)
 
         fun setChatDetail(t: Transport, detail: ChatDetail): Confirmation<ChatDetail> =
             confirm(detail, writeChatDetail(t, detail))
 
         fun readSoundQuality(t: Transport): SoundQuality? =
-            exchangeFramed(t, SonySoundQuality.get())?.let(SonySoundQuality::state)
+            ask(t, SonySoundQuality.get(), SonySoundQuality::state)
 
         internal fun writeSoundQuality(t: Transport, mode: SoundQuality): SoundQuality? =
-            exchangeFramed(t, SonySoundQuality.set(mode))?.let(SonySoundQuality::state)
+            ask(t, SonySoundQuality.set(mode), SonySoundQuality::state)
 
         /** The notify, or a read when nothing came back. */
         fun setSoundQuality(t: Transport, mode: SoundQuality): Confirmation<SoundQuality> =
             confirm(mode, writeSoundQuality(t, mode) ?: readSoundQuality(t))
 
         fun readButton(t: Transport): SonyButton.Action? =
-            exchangeFramed(t, SonyButton.get())?.let(SonyButton::state)
+            ask(t, SonyButton.get(), SonyButton::state)
 
         /** The actions this pair allows on its key, from `f0 06`. */
         fun buttonPresets(t: Transport): List<SonyButton.Action> =
-            exchangeFramed(t, SonyButton.capabilities(), SonyButton.RET_CAPABILITY)
-                ?.let(SonyButton::presets)
+            ask(t, SonyButton.capabilities()) { SonyButton.presets(it).ifEmpty { null } }
                 .orEmpty()
 
         /**
@@ -971,7 +948,9 @@ object Drivers {
         fun beginButtonWrite(t: Transport, action: SonyButton.Action): ButtonWrite {
             t.send(frame(SonyButton.subscribeAlerts()))
             val reply =
-                exchangeFramed(t, SonyButton.set(action), ALERT, SonyButton.NOTIFY)
+                ask(t, SonyButton.set(action)) { p ->
+                    p.takeIf { it.firstOrNull() == ALERT || it.firstOrNull() == SonyButton.NOTIFY }
+                }
                     ?: return ButtonWrite.Unchanged
             return if (SonyButton.asksAboutKeyAssign(reply)) {
                 ButtonWrite.Asks
@@ -995,10 +974,10 @@ object Drivers {
          * Sound Connect). The write returns the echo; [setSwitch] confirms with a read.
          */
         fun readSwitch(t: Transport, switch: SonySwitch): Boolean? =
-            exchangeFramed(t, switch.get(), *switch.answers)?.let(switch::state)
+            ask(t, switch.get(), switch::state)
 
         internal fun writeSwitch(t: Transport, switch: SonySwitch, on: Boolean): Boolean? =
-            exchangeFramed(t, switch.set(on), *switch.answers)?.let(switch::state)
+            ask(t, switch.set(on), switch::state)
 
         /**
          * Writes, reads back, and reports which happened. The read is never skipped:
@@ -1029,66 +1008,48 @@ object Drivers {
         }
 
         /** See [SonyBattery]. */
-        fun readBattery(t: Transport): Battery? =
-            exchangeFramed(t, SonyBattery.get(), SonyBattery.RET, SonyBattery.NOTIFY)
-                ?.let(SonyBattery::state)
+        fun readBattery(t: Transport): Battery? = ask(t, SonyBattery.get(), SonyBattery::state)
 
         override fun readMultipoint(t: Transport): Boolean? =
-            exchangeFramed(t, SonyMultipoint.get())?.let(SonyMultipoint::state)
+            ask(t, SonyMultipoint.get(), SonyMultipoint::state)
 
         /**
          * Returns nothing: the reply is a notification about a different parameter, so
          * it cannot confirm this one ([SonyMultipoint]).
          */
         override fun writeMultipoint(t: Transport, on: Boolean) {
-            exchangeFramed(t, SonyMultipoint.set(on))
+            tell(t, SonyMultipoint.set(on))
         }
-
-        /**
-         * Sends one framed payload, acks the answer, and returns its payload.
-         *
-         * [expect] lists the command bytes that answer this request; without it the last
-         * DATA frame is taken whatever it is (a stray `17` notify once read as the answer
-         * to a working write). This turns a wrong answer into no answer; it does not
-         * resynchronise a session that has fallen one behind. Callers passing nothing
-         * keep the original behaviour, which the ANC, EQ and multipoint paths were
-         * tested with.
-         */
-        private fun exchangeFramed(
-            t: Transport,
-            payload: SonyPayload,
-            vararg expect: Byte,
-        ): ByteArray? = exchangeOn(t, payload, expect.toList())
 
         /** [payload] framed for its table, with the next sequence bit. */
         private fun frame(payload: SonyPayload): OutFrame =
             SonyFrame.encode(payload.type, nextSeq(), payload.bytes)
 
-        private fun exchangeOn(
-            t: Transport,
-            payload: SonyPayload,
-            expect: List<Byte>,
-        ): ByteArray? {
-            val type = payload.type
-            // Ack every DATA frame while the window is still open: the XM4 is
-            // stop-and-wait, and acking afterwards let one volunteered notification
-            // push every later reply one window behind ([Transport.exchange]).
-            var got = t.exchange(frame(payload), ::acks)
-            var rounds = 0
-            while (true) {
-                val frames = SonyFrame.decodeAll(got).filter { it.type == type }
-                val answer =
-                    if (expect.isEmpty()) {
-                        frames.lastOrNull()
-                    } else {
-                        frames.lastOrNull { it.payload.firstOrNull() in expect }
-                    }
-                if (answer != null) return answer.payload
-                // Bounded: covers an answer behind one volunteered frame.
-                if (expect.isEmpty() || rounds++ >= EXTRA_READS) return null
+        /** Sends [payload] and acks what comes back, for writes whose reply says nothing. */
+        private fun tell(t: Transport, payload: SonyPayload) {
+            t.exchange(frame(payload), ::acks)
+        }
+
+        /**
+         * Sends [payload] and returns the last frame on its table that [decode] accepts; the
+         * window ends when there is one. Settings share command bytes (`f7` answers four of
+         * them), so only decoding tells an answer from a stray notify. The extra reads cover
+         * an answer behind one volunteered frame.
+         */
+        private fun <T> ask(t: Transport, payload: SonyPayload, decode: (ByteArray) -> T?): T? {
+            fun answer(got: ByteArray): T? =
+                SonyFrame
+                    .decodeAll(got)
+                    .filter { it.type == payload.type }
+                    .asReversed()
+                    .firstNotNullOfOrNull { decode(it.payload) }
+            var got = t.exchange(frame(payload), ::acks) { answer(it) != null }
+            repeat(EXTRA_READS) {
+                answer(got)?.let { return it }
                 got = t.receive()
                 if (got.isEmpty()) return null
             }
+            return answer(got)
         }
 
         /**
@@ -1165,7 +1126,7 @@ object Drivers {
          * drains the `31` battery frame the device broadcasts every ten seconds.
          */
         private fun <T> ask(t: Transport, request: OutFrame, decode: (ByteArray) -> T?): T? =
-            decode(t.exchange(request)) ?: decode(t.receive())
+            decode(t.exchange(request) { decode(it) != null }) ?: decode(t.receive())
 
         fun readBattery(t: Transport): BudBattery? = ask(t, JLabBattery.get(), JLabBattery::state)
 

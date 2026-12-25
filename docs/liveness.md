@@ -59,9 +59,9 @@ mistake that survives review and then blocks a later simplification.
 
 | what | result |
 |---|---|
-| connects while foregrounded, untouched | card, model, session and chips within one ~3 s sample |
+| connects while foregrounded, untouched | card, session and noise modes within one ~3 s sample |
 | cold start against a connected pair | populated in 5 s (was: invisible for four minutes) |
-| selected chip matches the device | `checked="true"` on Noise cancelling, from a real read |
+| the selected mode matches the device | `checked="true"` on it, from a real read |
 | disconnect | card gone, session dropped |
 
 ## Traps in measuring this

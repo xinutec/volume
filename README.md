@@ -29,18 +29,27 @@ consequences, and both change what counts as done:
 - **Anything they still do exclusively is a gap in THIS app** — and the vendor app is the
   instrument that makes it findable, which is why they stay. The "Next" list below is
   therefore parity work, not exploration.
-  ✅ **The screen now shows the settings too** — expand a card and it reads what that
-  pair has: EQ or tone, multipoint, power off, sound quality, the button. Driven from
-  the UI and verified on the QC45 (tone → Bass boost → back to Flat, each read back
-  from the device). ⚠ **A setting the device refuses is drawn as a VALUE, never a
-  control** — the XM4 reports multipoint and its [CUSTOM] button and then ignores
-  writes to both, so a switch there would flip and spring back.
+  A setting the device refuses is drawn as a value, never a control: the XM4 reports
+  multipoint and ignores a write to it, so a switch there would flip and spring back.
 
-**The app** is `VolumeActivity`: every *connected* headphone it knows how to drive,
-its model once identified, and its ANC modes as chips. It follows the radio while on
-screen, so a pair switched on appears without anyone touching it
-(`docs/liveness.md`). **ANC is also on a Quick Settings tile and a home-screen
-widget** — `AncTileService`, `AncWidget`, both going through `Tap`.
+**The app** is `VolumeActivity`: a list, and a page for each device on it.
+
+- **The list** has a card per *connected* headphone: its charge, its noise modes (the
+  QC45's under its own names) and, for the pair the phone's audio goes to, the phone's
+  volume. The Mac's speakers come last. It follows the radio while on screen, so a pair
+  switched on appears without anyone touching it (`docs/liveness.md`).
+- **A page** has everything else that device answers for, in sections (`SettingGroup`).
+  Every vendor's settings are drawn with the same few controls (`SettingWidgets.kt`): a
+  switch, a choice, a slider, and an equaliser on a sheet that stays open.
+- **A tap shows at once** and stays until the device has answered everything asked of it;
+  then the device has the last word, so a refused change springs back and says so.
+
+**ANC is also on a Quick Settings tile and a home-screen widget** — `AncTileService`,
+`AncWidget`, both going through `Tap`. Holding the tile opens the app.
+
+**A read ends when its answer decodes** (`Transport.exchange`), not when the device has
+gone quiet: that wait was 400 to 500 ms on every read, and a change re-reads every
+setting.
 
 ⚠ **Control channels are owned per PROCESS, not per screen** (`Sessions`). The tile
 and the app drive the same headphones, and a device accepts one control channel, so
@@ -52,13 +61,12 @@ The **probe** (`ProbeService`, `probe.sh`) stays — it is the only tool that ca
 investigate a device the app cannot drive, and both share `:protocol`, so a byte
 fixed in one is fixed in both.
 
-## The Mac's audio is the top card
+## The Mac's audio is the last card
 
-Above the headphones sits **Audio Home**: the stereo pair in the living room, the
-microphone pin, and the arcade cabinets' volume — driven over HTTP against `thoth` on
-the LAN, not over any Bluetooth channel. It is first in the list because it is the
-control that is wanted while sitting in the room the speakers are in, and it collapses
-to one line when the Mac is not reachable, so off the home network it costs a row.
+Below the headphones sits **Audio Home**: the stereo pair in the living room, and on its
+page the microphone pin and the arcade cabinets' volume — driven over HTTP against
+`thoth` on the LAN, not over any Bluetooth channel. When the Mac is not reachable it is
+one line, so off the home network it costs a row; its page then asks for the address.
 
 ⚠ **A second client, not a replacement for thoth's site.** thoth serves the same web UI
 on the same port and is reached from browsers as before, so changes to its API stay
@@ -68,9 +76,9 @@ additive — see `docs/thoth.md`.
 a speaker on this phone's radio, driven over a vendor protocol. These speakers are wired
 to a Mac; nothing here opens a socket to them.
 
-The hardware volume keys drive the pair while the Mac is answering, and fall through to
-the phone's own media volume when it is not. `docs/thoth.md` has the contract, the
-captured bodies, and the three things the volume ceiling made this client do.
+The hardware volume keys move what is on top of the list: the phone's own volume while
+its audio goes to headphones, the Mac's speakers otherwise, while the Mac answers.
+`docs/thoth.md` has the contract and the captured bodies.
 
 ## Two modules
 
@@ -154,7 +162,7 @@ Anything else is named in a task; the frames are in `docs/`, not repeated here.
 | Multipoint | ✅ | — | ⛔ refused | — | — |
 | Auto power off | ✅ never / 5 / 20 / 40 min / 1 / 3 hr | ✅ same | ✅ | ✅ + 30 min / 1 hr / 2 hr | — |
 | Sound quality | — | — | ✅ | — | — |
-| Battery | — | ✅ read | ✅ read | ✅ read | — |
+| Battery | ✅ read | ✅ read | ✅ read | ✅ read | ✅ read, each bud |
 | Voice guidance | — | — | ✅ | — | — |
 | Codec | — | — | ✅ read | — | — |
 | Power off | — | — | ✅ | ✅ asks first | — |
@@ -370,13 +378,8 @@ level touched. ANC mode is not volume — it cannot raise a level, which is why 
 is the right thing to write first. `Sweep.kt` hard-wires operator/length to
 Get/zero (tested) rather than taking them as parameters.
 
-⚠ **The Mac card is the one place this app moves a real level**, and the bound is not
-its own: thoth publishes its ceiling and refuses louder, so the card reads that number
-rather than carrying a copy of it — a hearing limit written down twice is one that
-drifts. Two fallbacks follow from the same rule and both are tested: a server that
-publishes no ceiling bounds the control at the level it is **already at**, and a level
-already above the ceiling bounds it at that level rather than at the ceiling, so
-volume-UP can never quietly turn the speakers down. See `docs/thoth.md`.
+Two sliders move a real level: the Mac's speakers, and the phone's own volume for the pair
+its audio goes to. Both are the owner's to move and neither has a limit of the app's own.
 
 ## Docs / build
 
@@ -389,8 +392,8 @@ measured timings, and the traps in measuring it.
 `docs/bose-settings.md` — Bose EQ, multipoint and Action-button frames.
 `docs/captures.md` — WHAT WAS DONE AND WHEN for each capture, and the method
 that works. A capture without its action log is a haystack.
-`docs/thoth.md` — the Mac's audio over HTTP: the surface, the captured bodies, why
-the ceiling is read and never copied, and the two gotchas that cost time.
+`docs/thoth.md` — the Mac's audio over HTTP: the surface, the captured bodies, and the
+gotchas that cost time.
 
 ## Tools
 
@@ -428,6 +431,11 @@ real drag, which this cannot do.
 `adb logcat -s VolumeLive` is the app's own account of the same thing: every
 broadcast it receives, what the profile proxies said at that moment, and every
 channel it releases.
+
+**Every device's screens can be looked at without the device.** The unit tests draw them
+into `app/build/pictures`, in the phone's own colours, from made-up settings
+(`Fixtures.kt`): after a change to the screen, run them and look. `ControlsTest` taps
+every control and checks what it asks for.
 
 ```bash
 nix develop ~/Code/recall#android --command ./gradlew :app:testDebugUnitTest

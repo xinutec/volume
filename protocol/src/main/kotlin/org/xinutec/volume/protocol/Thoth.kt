@@ -1,7 +1,5 @@
 package org.xinutec.volume.protocol
 
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -151,10 +149,10 @@ val ThothCabinet.note: String?
     get() =
         when (status) {
             CabinetStatus.ONLINE -> null
-            CabinetStatus.NO_CONTROL -> "silent since boot — set a level to fix one"
-            CabinetStatus.OFFLINE -> "off"
-            CabinetStatus.UNVERIFIED -> "host key not known"
-            CabinetStatus.UNKNOWN -> "unrecognised status"
+            CabinetStatus.NO_CONTROL -> "Silent since it started. Set a level."
+            CabinetStatus.OFFLINE -> "Off"
+            CabinetStatus.UNVERIFIED -> "Its key is not known to the Mac"
+            CabinetStatus.UNKNOWN -> "Unknown state"
         }
 
 /** 0 to 1 as a whole percentage. */
@@ -164,12 +162,6 @@ val ThothPair.volumePercent: Int
 /** -1 to +1 as -100 to +100. */
 val ThothPair.balancePercent: Int
     get() = (balance * 100).roundToInt()
-
-/**
- * Balance from a coarse and a fine control, as -1 to +1. Two controls because the
- * useful range is a few percent around centre, too fine for a thumb on one ±100 slider.
- */
-fun balanceOf(coarse: Int, fine: Int): Double = max(-1.0, min(1.0, (coarse + fine) / 100.0))
 
 /** Which call a pick of a new input must make, given the pin. */
 fun ThothInput.pickIs(): InputPick = if (pinned == null) InputPick.SET else InputPick.REPIN
@@ -200,9 +192,9 @@ data class ThothScreen(
     val trouble: String?
         get() =
             when {
-                reach == ThothReach.LOOKING -> "Looking for the Mac at $host…"
-                reach == ThothReach.AWAY -> "Not reachable at $host — off this network?"
-                pair == null -> "Reached $host, but it did not describe its speakers"
+                reach == ThothReach.LOOKING -> "Looking for the Mac"
+                reach == ThothReach.AWAY -> "Not on this network"
+                pair == null -> "The Mac answered, but not about its speakers"
                 else -> null
             }
 
